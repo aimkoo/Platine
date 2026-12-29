@@ -1,0 +1,9 @@
+node_modules
+dist
+target
+src-tauri/gen
+release
+*.exe
+*.key
+# analyse locale, à ne pas publier
+ANALYSE-DEEZER.md

@@ -1,0 +1,53 @@
+# Chaque push sur main publie une version. Les apps installées la trouvent seules.
+# Ne pas renommer ce fichier : le numéro de version vient du compteur du workflow, qui repartirait à 1.
+name: Publier
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+
+concurrency: publier
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+
+      - name: Compiler et signer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0, 2).join('.')")
+          echo "VERSION=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          node scripts/release.mjs "$base.$GITHUB_RUN_NUMBER" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" -- --locked
+
+      - run: cargo test --lib --locked
+        working-directory: src-tauri
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "Platine $VERSION" --generate-notes
