@@ -3,7 +3,7 @@ mod youtube;
 
 use std::path::PathBuf;
 
-use library::{Import, Library, Track, find_mp3};
+use library::{Import, Library, Playlist, Tags, Track, find_mp3};
 use serde::Serialize;
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -43,6 +43,36 @@ fn search_tracks(library: State<Library>, query: String) -> CommandResult<Vec<i6
 #[tauri::command(async)]
 fn delete_track(library: State<Library>, id: i64) -> CommandResult<()> {
     library.delete(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn edit_track(library: State<Library>, id: i64, tags: Tags) -> CommandResult<()> {
+    library.edit(id, &tags).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn set_liked(library: State<Library>, id: i64, liked: bool) -> CommandResult<()> {
+    library.set_liked(id, liked).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn record_play(library: State<Library>, id: i64) -> CommandResult<()> {
+    library.record_play(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn list_playlists(library: State<Library>) -> CommandResult<Vec<Playlist>> {
+    library.playlists().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn save_playlist(library: State<Library>, id: Option<i64>, name: String, track_ids: Vec<i64>) -> CommandResult<i64> {
+    library.save_playlist(id, &name, &track_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn delete_playlist(library: State<Library>, id: i64) -> CommandResult<()> {
+    library.delete_playlist(id).map_err(|e| e.to_string())
 }
 
 /// Un fichier illisible n'arrête pas l'import : il est signalé dans le rapport.
@@ -93,6 +123,12 @@ fn youtube_cancel(youtube: State<Youtube>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // En premier. Fenêtre cachée près de l'horloge : relancer Platine la rouvre, au lieu d'en lancer un deuxième.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show().and_then(|()| window.unminimize()).and_then(|()| window.set_focus());
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -121,6 +157,12 @@ pub fn run() {
             list_tracks,
             search_tracks,
             delete_track,
+            edit_track,
+            set_liked,
+            record_play,
+            list_playlists,
+            save_playlist,
+            delete_playlist,
             import_paths,
             youtube_ready,
             youtube_install,

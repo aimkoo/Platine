@@ -2,20 +2,21 @@
 //! Aucun lien avec Tauri ici : ce module servira tel quel sur mobile.
 
 use std::{
-    fs,
+    fs::{self, File},
     io::{Cursor, ErrorKind},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
 use lofty::{
+    config::WriteOptions,
     file::{AudioFile, FileType, TaggedFileExt},
-    picture::{MimeType, PictureType},
+    picture::{MimeType, Picture, PictureType},
     probe::Probe,
-    tag::{Accessor, ItemKey, Tag},
+    tag::{Accessor, ItemKey, Tag, TagExt, TagType},
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -25,6 +26,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     // v0.3 : évite de télécharger deux fois la même vidéo.
     "ALTER TABLE tracks ADD COLUMN youtube_id TEXT",
+    // v0.4 : favoris, historique et playlists.
+    include_str!("schema-0.4.sql"),
 ];
 
 #[derive(Debug, Serialize)]
@@ -39,9 +42,33 @@ pub struct Track {
     pub track_no: Option<u32>,
     pub duration_ms: i64,
     pub added_at: i64,
+    pub liked_at: Option<i64>,
+    pub play_count: i64,
+    pub last_played_at: Option<i64>,
     /// Chemins absolus, recalculés à chaque lecture : le dossier de l'app peut changer (iOS).
     pub path: PathBuf,
     pub cover: Option<PathBuf>,
+}
+
+/// Ce que l'éditeur de tags peut changer. Sans `cover`, la pochette reste la même.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tags {
+    title: String,
+    artist: String,
+    album: String,
+    album_artist: String,
+    disc_no: Option<u32>,
+    track_no: Option<u32>,
+    cover: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    id: i64,
+    name: String,
+    track_ids: Vec<i64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,8 +110,12 @@ impl Library {
     pub fn tracks(&self) -> Result<Vec<Track>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, title, artist, album, album_artist, disc_no, track_no, duration_ms, added_at, sha256, cover
-             FROM tracks ORDER BY added_at DESC, id DESC",
+            "SELECT id, title, artist, album, album_artist, disc_no, track_no, duration_ms, added_at, sha256, cover,
+                    liked_at, ifnull(play_count, 0), last_played_at
+             FROM tracks LEFT JOIN
+                  (SELECT track_id, count(*) AS play_count, max(played_at) AS last_played_at
+                   FROM plays GROUP BY track_id) ON track_id = id
+             ORDER BY added_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Track {
@@ -99,6 +130,9 @@ impl Library {
                 added_at: r.get(8)?,
                 path: self.music(&r.get::<_, String>(9)?),
                 cover: r.get::<_, Option<String>>(10)?.map(|c| self.dir.join("covers").join(c)),
+                liked_at: r.get(11)?,
+                play_count: r.get(12)?,
+                last_played_at: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -210,13 +244,127 @@ impl Library {
             conn.query_row("SELECT sha256, cover FROM tracks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         remove_if_present(&self.music(&sha256))?;
         conn.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
-        if let Some(cover) = cover {
-            let used: bool =
-                conn.query_row("SELECT EXISTS (SELECT 1 FROM tracks WHERE cover = ?1)", [&cover], |r| r.get(0))?;
-            if !used {
-                remove_if_present(&self.dir.join("covers").join(cover))?;
+        self.drop_unused_cover(&conn, cover)
+    }
+
+    fn drop_unused_cover(&self, conn: &Connection, cover: Option<String>) -> Result<()> {
+        let Some(cover) = cover else { return Ok(()) };
+        let used: bool =
+            conn.query_row("SELECT EXISTS (SELECT 1 FROM tracks WHERE cover = ?1)", [&cover], |r| r.get(0))?;
+        if used { Ok(()) } else { remove_if_present(&self.dir.join("covers").join(cover)) }
+    }
+
+    /// Corrige les tags dans la base et dans la copie du MP3, jamais dans le fichier d'origine.
+    /// `sha256` ne change pas : il reconnaît le fichier importé, pour refuser un doublon.
+    pub fn edit(&self, id: i64, tags: &Tags) -> Result<()> {
+        let [title, artist, album, album_artist] =
+            [&tags.title, &tags.artist, &tags.album, &tags.album_artist].map(|value| value.trim());
+        if title.is_empty() {
+            return Err("le titre est vide".into());
+        }
+        let album_artist = if album_artist.is_empty() { artist } else { album_artist };
+
+        let conn = self.conn();
+        let (sha256, old_cover): (String, Option<String>) =
+            conn.query_row("SELECT sha256, cover FROM tracks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut mp3 = Cursor::new(fs::read(self.music(&sha256))?);
+        let file = Probe::new(&mut mp3).set_file_type(FileType::Mpeg).read()?;
+        let mut tag =
+            file.primary_tag().or_else(|| file.first_tag()).cloned().unwrap_or_else(|| Tag::new(TagType::Id3v2));
+        tag.re_map(TagType::Id3v2);
+        for (key, value) in [
+            (ItemKey::TrackTitle, title),
+            (ItemKey::TrackArtist, artist),
+            (ItemKey::AlbumTitle, album),
+            (ItemKey::AlbumArtist, album_artist),
+        ] {
+            tag.remove_key(key);
+            if !value.is_empty() {
+                tag.insert_text(key, value.to_owned());
             }
         }
+        match tags.disc_no {
+            Some(number) => tag.set_disk(number),
+            None => tag.remove_disk(),
+        }
+        match tags.track_no {
+            Some(number) => tag.set_track(number),
+            None => tag.remove_track(),
+        }
+        let cover = match &tags.cover {
+            Some(image) => {
+                let mut picture = Picture::from_reader(&mut File::open(image)?)?;
+                if !matches!(picture.mime_type(), Some(MimeType::Jpeg | MimeType::Png)) {
+                    return Err("la pochette doit être une image JPEG ou PNG".into());
+                }
+                picture.set_pic_type(PictureType::CoverFront);
+                tag.remove_picture_type(PictureType::CoverFront);
+                tag.push_picture(picture);
+                self.save_cover(&tag)?
+            }
+            None => old_cover.clone(),
+        };
+
+        mp3.set_position(0);
+        tag.save_to(&mut mp3, WriteOptions::default())?;
+        write_atomic(&self.music(&sha256), mp3.get_ref())?;
+        conn.execute(
+            "UPDATE tracks SET title = ?2, artist = ?3, album = ?4, album_artist = ?5, disc_no = ?6, track_no = ?7,
+                               cover = ?8 WHERE id = ?1",
+            params![id, title, artist, album, album_artist, tags.disc_no, tags.track_no, cover],
+        )?;
+        self.drop_unused_cover(&conn, old_cover)
+    }
+
+    pub fn set_liked(&self, id: i64, liked: bool) -> Result<()> {
+        self.conn().execute("UPDATE tracks SET liked_at = iif(?2, unixepoch(), NULL) WHERE id = ?1", (id, liked))?;
+        Ok(())
+    }
+
+    pub fn record_play(&self, id: i64) -> Result<()> {
+        self.conn().execute("INSERT INTO plays (track_id) VALUES (?1)", [id])?;
+        Ok(())
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, (SELECT json_group_array(track_id ORDER BY position) FROM playlist_tracks
+                               WHERE playlist_id = id) FROM playlists",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?;
+        rows.map(|row| {
+            let (id, name, ids) = row?;
+            Ok(Playlist { id, name, track_ids: serde_json::from_str(&ids)? })
+        })
+        .collect()
+    }
+
+    /// Crée la playlist sans `id`, sinon la remplace : ajout, retrait et tri passent tous par ici.
+    pub fn save_playlist(&self, id: Option<i64>, name: &str, track_ids: &[i64]) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let id = match id {
+            Some(id) => {
+                tx.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", (id, name))?;
+                tx.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [id])?;
+                id
+            }
+            None => {
+                tx.execute("INSERT INTO playlists (name) VALUES (?1)", [name])?;
+                tx.last_insert_rowid()
+            }
+        };
+        for (position, track_id) in (0i64..).zip(track_ids) {
+            tx.prepare_cached("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)")?
+                .execute((id, track_id, position))?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM playlists WHERE id = ?1", [id])?;
         Ok(())
     }
 }
@@ -276,7 +424,6 @@ pub fn remove_if_present(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lofty::{config::WriteOptions, picture::Picture, tag::TagExt, tag::TagType};
 
     /// MP3 silencieux : trames MPEG-1 Layer III, 128 kbit/s, 44,1 kHz, 26 ms chacune.
     fn silence(frames: usize) -> Vec<u8> {
@@ -343,13 +490,88 @@ mod tests {
     }
 
     #[test]
+    fn edit_tags_like_play_and_playlists() {
+        let (root, library) = workspace("edition");
+        let (a, b) = (root.join("src/Nina - A.mp3"), root.join("src/B.mp3"));
+        fs::write(&a, silence(80)).unwrap();
+        fs::write(&b, silence(40)).unwrap();
+        library.import(&a, None).unwrap();
+        library.import(&b, None).unwrap();
+        let find = |title: &str| library.tracks().unwrap().into_iter().find(|t| t.title == title).unwrap();
+        let (id, other) = (find("A").id, find("B").id);
+
+        // Une vraie image PNG n'est pas nécessaire : seule la signature du format est lue.
+        let png = |name: &str, end: u8| {
+            let path = root.join(name);
+            fs::write(&path, [b"\x89PNG\r\n\x1a\n".as_slice(), &[end]].concat()).unwrap();
+            Some(path)
+        };
+        let tags = |title: &str, cover| Tags {
+            title: title.into(),
+            artist: "Zoé".into(),
+            album: "Été".into(),
+            track_no: Some(4),
+            cover,
+            ..Tags::default()
+        };
+        library.edit(id, &tags("  Août ", png("1.png", 1))).unwrap();
+        let first = find("Août");
+        assert_eq!((first.artist.as_str(), first.album_artist.as_str(), first.track_no), ("Zoé", "Zoé", Some(4)));
+        assert_eq!(library.search("aout ete").unwrap(), [id]);
+        library.edit(id, &tags("Août", png("2.png", 2))).unwrap();
+        assert!(!first.cover.unwrap().exists() && find("Août").cover.unwrap().exists());
+        assert!(library.edit(id, &tags(" ", None)).is_err());
+        fs::write(root.join("faux.png"), "texte").unwrap();
+        assert!(library.edit(id, &tags("Raté", Some(root.join("faux.png")))).is_err());
+
+        // Le MP3 porte les nouveaux tags, garde son audio, et l'original reste un doublon.
+        let copy = root.join("src/copie.mp3");
+        fs::copy(find("Août").path, &copy).unwrap();
+        assert_eq!(library.import(&copy, None).unwrap(), Import::Added);
+        let twins: Vec<_> = library.tracks().unwrap().into_iter().filter(|t| t.title == "Août").collect();
+        assert_eq!(twins.len(), 2);
+        assert!(twins.iter().all(|t| t.album == "Été" && t.cover.is_some() && t.duration_ms == first.duration_ms));
+        assert_eq!(fs::read(&a).unwrap(), silence(80), "l'original doit rester intact");
+        assert_eq!(library.import(&a, None).unwrap(), Import::Duplicate);
+
+        library.set_liked(id, true).unwrap();
+        library.record_play(id).unwrap();
+        library.record_play(id).unwrap();
+        let played = library.tracks().unwrap().into_iter().find(|t| t.id == id).unwrap();
+        assert!(played.liked_at.is_some() && played.play_count == 2 && played.last_played_at.is_some());
+        library.set_liked(id, false).unwrap();
+        assert!(library.tracks().unwrap().iter().all(|t| t.liked_at.is_none()));
+
+        let list = library.save_playlist(None, "Route", &[id, other]).unwrap();
+        library.save_playlist(Some(list), "Nuit", &[other, id]).unwrap();
+        assert!(library.save_playlist(Some(list), "Nuit", &[id, id]).is_err());
+        assert_eq!(
+            library.playlists().unwrap(),
+            [Playlist { id: list, name: "Nuit".into(), track_ids: vec![other, id] }]
+        );
+        library.delete(other).unwrap();
+        assert_eq!(library.playlists().unwrap()[0].track_ids, [id]);
+        library.delete_playlist(list).unwrap();
+        assert!(library.playlists().unwrap().is_empty());
+        drop(library);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reopen_keeps_data_and_refuses_newer_schema() {
         let (root, library) = workspace("migration");
         let file = root.join("src/a.mp3");
         fs::write(&file, silence(40)).unwrap();
         library.import(&file, None).unwrap();
         // Ramène la base à l'état laissé par la v0.2.
-        library.conn().execute_batch("ALTER TABLE tracks DROP COLUMN youtube_id; PRAGMA user_version = 1").unwrap();
+        library
+            .conn()
+            .execute_batch(
+                "DROP TABLE plays; DROP TABLE playlist_tracks; DROP TABLE playlists;
+                 ALTER TABLE tracks DROP COLUMN liked_at; ALTER TABLE tracks DROP COLUMN youtube_id;
+                 PRAGMA user_version = 1",
+            )
+            .unwrap();
         drop(library);
 
         let library = Library::open(root.join("data")).unwrap();

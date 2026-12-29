@@ -17,12 +17,17 @@ class Player {
 
   current = $derived(library.byId.get(this.queue.entries[this.queue.index]?.id));
   #audio = new Audio();
+  #counted = false;
+  #version = 0;
 
   constructor() {
     const audio = this.#audio;
     audio.onplay = () => (this.playing = true);
     audio.onpause = () => (this.playing = false);
-    audio.ontimeupdate = () => (this.position = audio.currentTime);
+    audio.ontimeupdate = () => {
+      this.position = audio.currentTime;
+      this.#count();
+    };
     audio.ondurationchange = () => {
       if (Number.isFinite(audio.duration)) this.duration = audio.duration;
     };
@@ -96,6 +101,17 @@ class Player {
     else this.#stop();
   }
 
+  /** Le fichier de ce titre vient de changer : s'il est en cours, on le recharge au même endroit. */
+  refresh(id: number) {
+    if (this.current?.id !== id) return;
+    const { position, playing } = this;
+    const counted = this.#counted;
+    this.#version++;
+    this.#load(playing);
+    this.#counted = counted;
+    this.seek(position);
+  }
+
   toggleShuffle() {
     this.shuffle = !this.shuffle;
     localStorage.shuffle = this.shuffle;
@@ -124,12 +140,25 @@ class Player {
     this.#audio.volume = this.muted ? 0 : this.volume ** 2;
   }
 
+  /** Un titre entre dans l'historique après 30 s d'écoute réelle, ou la moitié s'il est court. */
+  #count() {
+    if (this.#counted || !this.current) return;
+    const { played } = this.#audio;
+    let heard = 0;
+    for (let i = 0; i < played.length; i++) heard += played.end(i) - played.start(i);
+    if (heard < Math.min(30, this.duration / 2)) return;
+    this.#counted = true;
+    library.recordPlay(this.current);
+  }
+
   #load(autoplay = true) {
     const track = this.current;
     if (!track) return;
     this.position = 0;
+    this.#counted = false;
     this.duration = track.durationMs / 1000;
-    this.#audio.src = convertFileSrc(track.path);
+    // Le numéro change l'adresse : le navigateur ne mélange pas l'ancien fichier et le nouveau.
+    this.#audio.src = `${convertFileSrc(track.path)}?v=${this.#version}`;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
       artist: track.artist,

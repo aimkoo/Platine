@@ -15,6 +15,14 @@ Lecteur de musique personnel : tes MP3, ta bibliothèque, sur ton PC. Tauri 2, R
 
 Prérequis : Rust 1.94+, Node 24, Visual Studio avec les outils C++.
 
+## Au quotidien
+
+- **Playlists** : clic droit sur un titre, ou son bouton « … ». Dans une playlist, la poignée d'un titre le déplace à la souris ou avec les flèches du clavier.
+- **Historique** : un titre y entre après 30 secondes d'écoute, ou la moitié s'il est court.
+- **Tags** : les corrections vont dans la base et dans la copie du MP3. Le fichier d'origine n'est jamais modifié.
+- **Fermer la fenêtre** pendant la lecture la cache près de l'horloge, et la musique continue. Sans lecture, l'app se ferme. Pour quitter dans tous les cas : clic droit sur l'icône, *Quitter*.
+- **Touches média** du clavier : lecture, pause, suivant et précédent, même fenêtre cachée.
+
 ## Importer depuis YouTube
 
 Page *YouTube* : coller le lien d'une vidéo ou d'une playlist. L'audio devient un MP3 (environ 190 kbit/s) avec pochette, titre et artiste, puis rejoint la bibliothèque. Une vidéo déjà importée n'est pas retéléchargée.
@@ -35,7 +43,7 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 
 `git push` sur `main`, c'est tout. GitHub compile, signe et publie la version. Les apps installées la trouvent au démarrage, puis toutes les 6 heures, et la téléchargent. Elle s'installe au clic sur « Installer la … », ou à la fermeture de l'app.
 
-- Le numéro est `0.3.<compteur du workflow>`. Pour passer en 0.4, changer `version` dans `src-tauri/tauri.conf.json`.
+- Le numéro est `0.4.<compteur du workflow>`. Pour passer en 0.5, changer `version` dans `src-tauri/tauri.conf.json`.
 - Un push qui ne touche que des fichiers `.md` ne publie rien.
 - Un test qui échoue bloque la publication.
 
@@ -53,9 +61,11 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 - `src-tauri/src/library.rs` : base, import, recherche, suppression. Sans lien avec Tauri.
 - `src-tauri/src/youtube.rs` : outils, téléchargement et conversion YouTube. PC seulement.
 - `src-tauri/src/lib.rs` : les commandes que l'interface peut appeler.
-- `src-tauri/src/schema.sql` : schéma de la base. Une fois publié, il ne change plus : ajouter une étape à `MIGRATIONS`, dans `library.rs`.
+- `src-tauri/src/schema.sql` et `schema-0.4.sql` : schéma de la base. Une fois publiés, ils ne changent plus : ajouter une étape à `MIGRATIONS`, dans `library.rs`.
 - `src/lib/queue.ts` : file d'attente, aléatoire, répétition. Fonctions pures.
-- `src/lib/player.svelte.ts` : lecture audio.
+- `src/lib/player.svelte.ts` : lecture audio, touches média, historique.
+- `src/lib/tray.svelte.ts` : icône près de l'horloge et fermeture de la fenêtre.
+- `src/lib/TrackMenu.svelte` et `TagEditor.svelte` : menu d'un titre et éditeur de tags.
 - `src/lib/youtube.svelte.ts` : file des imports YouTube.
 - `src/lib/update.svelte.ts` : recherche et installation des mises à jour.
 - `scripts/release.mjs` et `.github/workflows/release.yml` : publication.

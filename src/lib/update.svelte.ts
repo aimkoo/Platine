@@ -1,5 +1,4 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { notify } from "./toast.svelte.ts";
 
@@ -16,14 +15,12 @@ class Updater {
     getVersion().then((version) => (this.current = version));
     this.check();
     const timer = setInterval(() => this.check(), SIX_HOURS);
-    // Bouton ignoré : la mise à jour s'installe à la fermeture, sans relancer l'app.
-    const unlisten = getCurrentWindow().onCloseRequested(async () => {
-      if (this.ready) await this.install(false);
-    });
-    return () => {
-      clearInterval(timer);
-      unlisten.then((stop) => stop());
-    };
+    return () => clearInterval(timer);
+  }
+
+  /** Bouton ignoré : la mise à jour s'installe à la fermeture, sans relancer l'app. */
+  async installBeforeExit() {
+    if (this.ready) await this.install(false);
   }
 
   /** Cherche puis télécharge en arrière-plan. Hors connexion, seule une demande manuelle affiche l'erreur. */

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Heart from "@lucide/svelte/icons/heart";
   import ListMusic from "@lucide/svelte/icons/list-music";
   import Pause from "@lucide/svelte/icons/pause";
   import Play from "@lucide/svelte/icons/play";
@@ -10,7 +11,7 @@
   import Volume2 from "@lucide/svelte/icons/volume-2";
   import VolumeX from "@lucide/svelte/icons/volume-x";
   import Cover from "./Cover.svelte";
-  import { albumKey, artistKey, formatTime } from "./library.svelte.ts";
+  import { albumKey, artistKey, formatTime, library } from "./library.svelte.ts";
   import { player } from "./player.svelte.ts";
 
   let { queueOpen = $bindable() }: { queueOpen: boolean } = $props();
@@ -30,6 +31,7 @@
         {:else}<span class="clip name">{track.title}</span>{/if}
         <a class="clip muted" href="#/artiste/{encodeURIComponent(artistKey(track))}">{track.artist || "Artiste inconnu"}</a>
       </div>
+      <button class={["icon", { on: track.likedAt }]} aria-pressed={!!track.likedAt} onclick={() => library.toggleLike(track)} title="Favori" aria-label="Favori : titre en cours"><Heart size={18} fill={track.likedAt ? "currentColor" : "none"} /></button>
     {/if}
   </div>
 
@@ -76,6 +78,7 @@
   }
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .art { width: 56px; flex: none; }
+  .now .icon { flex: none; }
   .text { display: grid; min-width: 0; }
   .name { font-weight: 600; }
   .text a:hover { text-decoration: underline; }

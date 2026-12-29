@@ -4,7 +4,7 @@
   import type { Group } from "./library.svelte.ts";
   import { player } from "./player.svelte.ts";
 
-  let { groups, kind }: { groups: Group[]; kind: "album" | "artiste" } = $props();
+  let { groups, kind }: { groups: Group[]; kind: "album" | "artiste" | "playlist" } = $props();
 </script>
 
 <ul>
@@ -15,7 +15,9 @@
         <span class="clip name">{group.name}</span>
         <span class="clip muted">{group.subtitle}</span>
       </a>
-      <button onclick={() => player.play(group.tracks, 0)} aria-label="Lire {group.name}"><Play size={18} fill="currentColor" /></button>
+      {#if group.tracks.length}
+        <button onclick={() => player.play(group.tracks, 0)} aria-label="Lire {group.name}"><Play size={18} fill="currentColor" /></button>
+      {/if}
     </li>
   {/each}
 </ul>
