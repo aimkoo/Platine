@@ -31,7 +31,7 @@ interface ImportReport {
 }
 
 const { compare } = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
-const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
+export const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
 
 function group(tracks: Track[], keyOf: (t: Track) => string, describe: (first: Track, all: Track[]) => [string, string]) {
   return [...Map.groupBy(tracks, keyOf)]

@@ -1,5 +1,6 @@
 <script lang="ts">
   import DiscAlbum from "@lucide/svelte/icons/disc-album";
+  import Download from "@lucide/svelte/icons/download";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import House from "@lucide/svelte/icons/house";
   import MicVocal from "@lucide/svelte/icons/mic-vocal";
@@ -22,12 +23,14 @@
   import { notify, toast } from "./lib/toast.svelte.ts";
   import TrackList from "./lib/TrackList.svelte";
   import { updater } from "./lib/update.svelte.ts";
+  import Youtube from "./lib/Youtube.svelte";
 
   const NAV = [
     { path: "", label: "Accueil", icon: House },
     { path: "titres", label: "Titres", icon: Music },
     { path: "albums", label: "Albums", icon: DiscAlbum },
     { path: "artistes", label: "Artistes", icon: MicVocal },
+    { path: "youtube", label: "YouTube", icon: Download },
   ];
 
   // Le hash sert de routeur : l'historique et les boutons de souris « précédent / suivant » marchent sans code.
@@ -124,6 +127,8 @@
   <main bind:this={main}>
     {#if !library.loaded}
       <!-- chargement local, quelques millisecondes : rien à afficher -->
+    {:else if page === "youtube" && !query.trim()}
+      <Youtube />
     {:else if !library.tracks.length}
       <div class="empty">
         <h1>Ta bibliothèque est vide</h1>

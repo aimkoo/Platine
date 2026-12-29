@@ -21,7 +21,11 @@ use sha2::{Digest, Sha256};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Une entrée par version du schéma. Une entrée publiée ne change plus : on en ajoute une.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    // v0.3 : évite de télécharger deux fois la même vidéo.
+    "ALTER TABLE tracks ADD COLUMN youtube_id TEXT",
+];
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,8 +123,16 @@ impl Library {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Vidéos YouTube déjà importées.
+    pub fn youtube_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT youtube_id FROM tracks WHERE youtube_id IS NOT NULL")?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Copie le MP3 dans la bibliothèque : l'original peut ensuite être déplacé ou supprimé.
-    pub fn import(&self, source: &Path) -> Result<Import> {
+    pub fn import(&self, source: &Path, youtube_id: Option<&str>) -> Result<Import> {
         let bytes = fs::read(source)?;
         let sha256 = hex_sha256(&bytes);
         let known =
@@ -151,8 +163,9 @@ impl Library {
 
         write_atomic(&self.music(&sha256), &bytes)?;
         let inserted = self.conn().execute(
-            "INSERT INTO tracks (sha256, title, artist, album, album_artist, disc_no, track_no, duration_ms, cover)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (sha256) DO NOTHING",
+            "INSERT INTO tracks (sha256, title, artist, album, album_artist, disc_no, track_no, duration_ms, cover,
+                                 youtube_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (sha256) DO NOTHING",
             params![
                 sha256,
                 title,
@@ -162,7 +175,8 @@ impl Library {
                 tag.and_then(|t| t.disk()),
                 tag.and_then(|t| t.track()),
                 duration_ms,
-                cover
+                cover,
+                youtube_id
             ],
         )?;
         Ok(if inserted == 1 { Import::Added } else { Import::Duplicate })
@@ -241,7 +255,7 @@ pub fn find_mp3(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     (found, failed)
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
+pub fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -252,7 +266,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(fs::rename(partial, path)?)
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub fn remove_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
@@ -301,10 +315,12 @@ mod tests {
 
         let (files, failed) = find_mp3(vec![root.join("src")]);
         assert_eq!((files.len(), failed.len()), (3, 0));
-        assert_eq!(library.import(&tagged).unwrap(), Import::Added);
-        assert_eq!(library.import(&bare).unwrap(), Import::Added);
-        assert_eq!(library.import(&tagged).unwrap(), Import::Duplicate);
-        assert!(library.import(&root.join("src/faux.mp3")).is_err());
+        assert_eq!(library.import(&tagged, None).unwrap(), Import::Added);
+        assert_eq!(library.import(&bare, Some("abc")).unwrap(), Import::Added);
+        assert_eq!(library.import(&tagged, None).unwrap(), Import::Duplicate);
+        assert!(library.import(&root.join("src/faux.mp3"), None).is_err());
+
+        assert_eq!(library.youtube_ids().unwrap(), ["abc"]);
 
         let tracks = library.tracks().unwrap();
         assert_eq!(tracks.len(), 2);
@@ -331,11 +347,13 @@ mod tests {
         let (root, library) = workspace("migration");
         let file = root.join("src/a.mp3");
         fs::write(&file, silence(40)).unwrap();
-        library.import(&file).unwrap();
+        library.import(&file, None).unwrap();
+        // Ramène la base à l'état laissé par la v0.2.
+        library.conn().execute_batch("ALTER TABLE tracks DROP COLUMN youtube_id; PRAGMA user_version = 1").unwrap();
         drop(library);
 
         let library = Library::open(root.join("data")).unwrap();
-        assert_eq!(library.tracks().unwrap().len(), 1);
+        assert_eq!((library.tracks().unwrap().len(), library.youtube_ids().unwrap().len()), (1, 0));
         library.conn().pragma_update(None, "user_version", 99).unwrap();
         drop(library);
         assert!(Library::open(root.join("data")).is_err());

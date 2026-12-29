@@ -1,4 +1,5 @@
 mod library;
+mod youtube;
 
 use std::path::PathBuf;
 
@@ -6,6 +7,7 @@ use library::{Import, Library, Track, find_mp3};
 use serde::Serialize;
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use youtube::Youtube;
 
 type CommandResult<T> = Result<T, String>;
 
@@ -53,7 +55,7 @@ fn import_paths(library: State<Library>, paths: Vec<PathBuf>, progress: Channel<
         ..Default::default()
     };
     for (i, file) in files.into_iter().enumerate() {
-        match library.import(&file) {
+        match library.import(&file, None) {
             Ok(Import::Added) => report.added += 1,
             Ok(Import::Duplicate) => report.duplicates += 1,
             Err(e) => report.failed.push(Failure { file, error: e.to_string() }),
@@ -61,6 +63,31 @@ fn import_paths(library: State<Library>, paths: Vec<PathBuf>, progress: Channel<
         let _ = progress.send(Progress { done: i + 1, total });
     }
     report
+}
+
+#[tauri::command(async)]
+fn youtube_ready(youtube: State<Youtube>) -> bool {
+    youtube.ready()
+}
+
+#[tauri::command(async)]
+fn youtube_install(youtube: State<Youtube>, events: Channel<youtube::Event>) -> CommandResult<()> {
+    youtube.install(|event| drop(events.send(event))).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn youtube_import(
+    library: State<Library>,
+    youtube: State<Youtube>,
+    url: String,
+    events: Channel<youtube::Event>,
+) -> CommandResult<youtube::Report> {
+    youtube.import(&library, &url, |event| drop(events.send(event))).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn youtube_cancel(youtube: State<Youtube>) {
+    youtube.cancel();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -76,6 +103,8 @@ pub fn run() {
                         app.asset_protocol_scope().allow_directory(dir, false)?;
                     }
                     app.manage(library);
+                    // Dossier local, pas itinérant : 135 Mo d'exécutables n'ont rien à faire dans un profil réseau.
+                    app.manage(Youtube::new(app.path().app_local_data_dir()?.join("tools")));
                 }
                 // Sans ce message, l'app se fermerait sans rien dire.
                 Err(e) => {
@@ -88,7 +117,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_tracks, search_tracks, delete_track, import_paths])
+        .invoke_handler(tauri::generate_handler![
+            list_tracks,
+            search_tracks,
+            delete_track,
+            import_paths,
+            youtube_ready,
+            youtube_install,
+            youtube_import,
+            youtube_cancel
+        ])
         .run(tauri::generate_context!())
         .expect("échec du lancement de Platine");
 }
