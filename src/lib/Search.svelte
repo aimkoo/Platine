@@ -20,6 +20,8 @@
     { name: "/souvent", help: "les plus écoutés", title: "Les plus écoutés", run: (all) => all.filter((t) => t.playCount).sort((a, b) => b.playCount - a.playCount).slice(0, 50) },
     { name: "/oubliés", help: "rien depuis un mois", title: "Pas entendus depuis un mois", run: (all) => all.filter((t) => t.lastPlayedAt && t.lastPlayedAt < Date.now() / 1000 - MONTH) },
   ];
+  youtube.load();
+
   const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
 
   const asked = $derived(plain(query));
@@ -29,6 +31,7 @@
   $effect(() => {
     const wanted = query;
     library.tracks; // un import ou une suppression relance la recherche
+    youtube.suggest(asked.startsWith("/") ? "" : wanted);
     if (!asked || asked.startsWith("/")) return;
     library.search(wanted).then(
       (tracks) => wanted === query && (found = tracks),
@@ -57,7 +60,12 @@
 <section aria-live="polite">
   <h2>{title}</h2>
   {#if tracks.length}<TrackList {tracks} />{:else if command}<p class="muted">Aucun titre pour l'instant.</p>{/if}
-  {#if asked && !asked.startsWith("/")}<a class="pill" href="#/youtube" onclick={() => youtube.search(query.trim())}>Chercher sur YouTube</a>{/if}
+  {#if asked && !asked.startsWith("/")}
+    <div class="ideas">
+      <a class="pill" href="#/youtube" onclick={() => youtube.search(query.trim())}>Chercher sur YouTube</a>
+      {#each youtube.ideas.slice(0, 6) as idea (idea)}<a class="pill idea" href="#/youtube" onclick={() => youtube.search(idea)}><span class="clip">{idea}</span></a>{/each}
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -67,5 +75,6 @@
   .commands b, .commands small { display: block; }
   section { padding-top: 22px; }
   h2 { margin-bottom: 6px; }
-  .pill { margin-top: 18px; }
+  .ideas { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .idea { max-width: 100%; border-color: transparent; background: var(--raised); }
 </style>

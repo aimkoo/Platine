@@ -132,6 +132,16 @@ fn youtube_search(youtube: State<Youtube>, query: String) -> CommandResult<Vec<y
 }
 
 #[tauri::command(async)]
+fn youtube_suggest(query: String) -> CommandResult<Vec<String>> {
+    Youtube::suggest(&query).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn youtube_similar(youtube: State<Youtube>, id: String) -> CommandResult<Vec<youtube::Video>> {
+    youtube.similar(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 fn youtube_import(
     library: State<Library>,
     youtube: State<Youtube>,
@@ -195,6 +205,8 @@ pub fn run() {
             youtube_ready,
             youtube_install,
             youtube_search,
+            youtube_suggest,
+            youtube_similar,
             youtube_import,
             youtube_cancel
         ])

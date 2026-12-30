@@ -40,6 +40,11 @@ class Youtube {
   query = $state("");
   searching = $state("");
   found = $state.raw<{ query: string; videos: Video[] } | null>(null);
+  /** Suites possibles du texte tapé. */
+  ideas = $state.raw<string[]>([]);
+  #typed = "";
+  /** Musiques proches de la vidéo `id`. `videos` est `null` tant qu'elles n'ont pas répondu. */
+  similar = $state.raw<{ id: string; title: string; videos: Video[] | null } | null>(null);
 
   /** Outils installés ? `undefined` tant que la réponse n'est pas arrivée. */
   ready = $state<boolean>();
@@ -67,11 +72,51 @@ class Youtube {
     }
   }
 
+  /** Rien n'est envoyé avant l'installation des outils YouTube, ni pour un lien. */
+  async suggest(text: string) {
+    this.#typed = text = text.trim();
+    if (!this.ready || text.length < 2 || isLink(text)) {
+      this.ideas = [];
+      return;
+    }
+    await new Promise((done) => setTimeout(done, 120));
+    if (text !== this.#typed) return;
+    // Sans réseau, la recherche marche comme avant, sans idées.
+    const ideas = await invoke<string[]>("youtube_suggest", { query: text }).catch(() => []);
+    if (text === this.#typed) this.ideas = [...new Set(ideas)].filter((idea) => idea !== text.toLowerCase()).slice(0, 8);
+  }
+
+  /** Avant toute recherche : des musiques proches des derniers titres écoutés, ou à défaut ajoutés. */
+  welcome() {
+    if (!this.ready || this.found || this.searching || this.similar) return;
+    const recent = [...new Set([...library.history, ...library.tracks])].filter((t) => t.youtubeId);
+    this.#propose(recent.map((t) => ({ id: t.youtubeId!, title: `Parce que tu as ${t.lastPlayedAt ? "écouté" : "ajouté"} « ${t.title} »` })));
+  }
+
+  /** YouTube n'a pas de musiques proches pour toutes les vidéos : trois essais, dans l'ordre. */
+  async #propose(seeds: { id: string; title: string }[]) {
+    for (const { id, title } of seeds.slice(0, 3)) {
+      this.similar = { id, title, videos: null };
+      const videos = await invoke<Video[]>("youtube_similar", { id }).catch(() => []);
+      if (this.similar?.id !== id) return;
+      // Ni doublon, ni titre déjà là. Trié une seule fois : une vidéo téléchargée ensuite garde sa place.
+      const known = new Set([...library.tracks.map((t) => t.youtubeId), ...(this.found?.videos ?? []).map((v) => v.id)]);
+      const fresh = videos.filter((v) => !known.has(v.id) && known.add(v.id));
+      this.similar = { id, title, videos: fresh };
+      if (fresh.length) return;
+    }
+  }
+
   async search(query: string) {
     this.query = this.searching = query;
+    this.#typed = "";
+    this.ideas = [];
+    this.similar = null;
     try {
       const videos = await invoke<Video[]>("youtube_search", { query });
-      if (this.searching === query) this.found = { query, videos };
+      if (this.searching !== query) return;
+      this.found = { query, videos };
+      this.#propose(videos.map(({ id }) => ({ id, title: "Dans le même style" })));
     } catch (e) {
       if (this.searching === query) notify(`Recherche impossible : ${e}`);
     } finally {

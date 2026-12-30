@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, RwLock},
     thread,
     time::Duration,
 };
@@ -34,6 +34,9 @@ const QUICKJS: (&str, &str) = (
 const FFMPEG_BYTES: u64 = 119_500_000;
 const QUICKJS_BYTES: u64 = 2_000_000;
 const TOTAL_BYTES: u64 = 145_200_000;
+
+/// Suite probable d'un texte, comme dans la barre de recherche de YouTube. Sans compte ni clé.
+const SUGGEST: &str = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=fr&oe=utf-8";
 
 /// Une grille de deux, trois, quatre ou six colonnes reste pleine.
 const SEARCH_SIZE: u32 = 24;
@@ -94,13 +97,13 @@ pub struct Youtube {
     /// Un seul travail à la fois : les imports partagent le dossier temporaire.
     job: Mutex<()>,
     running: Mutex<Running>,
-    /// Windows refuse de remplacer un programme qui tourne : tenu pendant une recherche et une mise à jour.
-    yt_dlp: Mutex<()>,
+    /// Windows refuse de remplacer un programme qui tourne : partagé par les recherches, exclusif pour une mise à jour.
+    yt_dlp: RwLock<()>,
 }
 
 impl Youtube {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, job: Mutex::default(), running: Mutex::default(), yt_dlp: Mutex::default() }
+        Self { dir, job: Mutex::default(), running: Mutex::default(), yt_dlp: RwLock::default() }
     }
 
     fn tool(&self, name: &str) -> PathBuf {
@@ -163,7 +166,7 @@ impl Youtube {
             let new = tmp.join("yt-dlp.exe");
             let before = FFMPEG_BYTES + QUICKJS_BYTES;
             download(&format!("{YT_DLP}/yt-dlp.exe"), latest, &new, |n| progress(before + n))?;
-            let _free = self.yt_dlp.lock();
+            let _free = self.yt_dlp.write();
             fs::rename(new, yt_dlp)?;
         }
         Ok(tmp)
@@ -176,15 +179,36 @@ impl Youtube {
         yt_dlp
     }
 
+    /// Vidéos d'une recherche ou d'une playlist, sans ouvrir la page de chacune.
+    fn list(&self, target: &str) -> Result<Vec<Video>> {
+        let _busy = self.yt_dlp.read();
+        let mut yt_dlp = self.yt_dlp();
+        yt_dlp.args(["--flat-playlist", "--playlist-end", &(SEARCH_SIZE + 1).to_string()]).args([
+            "--print",
+            "%(.{id,title,duration,channel,view_count})j",
+            "--",
+            target,
+        ]);
+        run(&mut yt_dlp).map(|lines| videos_in(&lines))
+    }
+
+    pub fn suggest(query: &str) -> Result<Vec<String>> {
+        let url = Url::parse_with_params(SUGGEST, [("q", query)])?;
+        ideas_in(&run(curl(url.as_str()).args(["--max-time", "4"]))?)
+    }
+
+    /// Musiques du même style : le « mix » que YouTube tire d'une vidéo. Vide s'il n'en a pas, hors musique surtout.
+    pub fn similar(&self, id: &str) -> Result<Vec<Video>> {
+        if id.len() != 11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+            return Err("identifiant de vidéo invalide".into());
+        }
+        let mut videos = self.list(&format!("https://www.youtube.com/watch?v={id}&list=RDAMVM{id}"))?;
+        videos.retain(|video| video.id != id);
+        Ok(videos)
+    }
+
     pub fn search(&self, query: &str) -> Result<Vec<Video>> {
-        let search = || {
-            let _busy = self.yt_dlp.lock();
-            let mut yt_dlp = self.yt_dlp();
-            yt_dlp
-                .args(["--flat-playlist", "--print", "%(.{id,title,duration,channel,view_count})j"])
-                .args(["--", &format!("ytsearch{SEARCH_SIZE}:{query}")]);
-            run(&mut yt_dlp).map(|lines| videos_in(&lines))
-        };
+        let search = || self.list(&format!("ytsearch{SEARCH_SIZE}:{query}"));
         // Un yt-dlp trop vieux ne comprend plus YouTube : une mise à jour, puis un second essai.
         search().or_else(|first| {
             let updated = self.lock_job().and_then(|_job| self.prepare(&|_| ()));
@@ -322,6 +346,12 @@ fn videos_in(lines: &str) -> Vec<Video> {
     lines.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
 
+/// `["texte tapé", ["idée", "autre idée"], …]`
+fn ideas_in(answer: &str) -> Result<Vec<String>> {
+    let answer: Vec<serde_json::Value> = serde_json::from_str(answer)?;
+    Ok(serde_json::from_value(answer.into_iter().nth(1).ok_or("réponse inattendue")?)?)
+}
+
 /// « ERROR: [youtube] abc: Video unavailable » donne « Video unavailable ».
 /// Les détails techniques et l'invitation à écrire aux auteurs de yt-dlp sont retirés.
 fn errors_in(stderr: &str) -> Vec<String> {
@@ -426,6 +456,17 @@ mod tests {
              {\"id\": \"direct\", \"title\": \"Radio\", \"channel\": \"Zoé\"}\nWARNING\n",
         );
         assert_eq!((videos.len(), videos[0].title.as_str(), videos[0].duration), (1, "Été", 242.0));
+    }
+
+    #[test]
+    fn reads_suggestions_and_refuses_a_forged_id() {
+        let ideas = ideas_in(r#"["été", ["été indien", "été 90"], [], {"google:suggestsubtypes": [[512], [512]]}]"#);
+        assert_eq!(ideas.unwrap(), ["été indien", "été 90"]);
+        assert!(ideas_in("<html>").is_err() && ideas_in("{}").is_err() && ideas_in("[]").is_err());
+        let youtube = Youtube::new(PathBuf::from("absent"));
+        for id in ["", "court", "SkVqJ1SGeL0&list=PL1", "--exec=calc", "éééééa"] {
+            assert_eq!(youtube.similar(id).unwrap_err().to_string(), "identifiant de vidéo invalide", "{id}");
+        }
     }
 
     #[test]
