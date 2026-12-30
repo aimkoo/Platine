@@ -112,6 +112,11 @@ fn youtube_install(youtube: State<Youtube>, events: Channel<youtube::Event>) -> 
 }
 
 #[tauri::command(async)]
+fn youtube_search(youtube: State<Youtube>, query: String) -> CommandResult<Vec<youtube::Video>> {
+    youtube.search(&query).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 fn youtube_import(
     library: State<Library>,
     youtube: State<Youtube>,
@@ -173,6 +178,7 @@ pub fn run() {
             import_paths,
             youtube_ready,
             youtube_install,
+            youtube_search,
             youtube_import,
             youtube_cancel
         ])

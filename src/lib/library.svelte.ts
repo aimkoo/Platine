@@ -23,6 +23,7 @@ export interface Track extends Sound {
   likedAt: number | null;
   playCount: number;
   lastPlayedAt: number | null;
+  youtubeId: string | null;
   path: string;
   cover: string | null;
 }

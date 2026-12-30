@@ -35,6 +35,9 @@ const FFMPEG_BYTES: u64 = 119_500_000;
 const QUICKJS_BYTES: u64 = 2_000_000;
 const TOTAL_BYTES: u64 = 145_200_000;
 
+/// Une grille de deux, trois, quatre ou six colonnes reste pleine.
+const SEARCH_SIZE: u32 = 24;
+
 /// « (Official Video) », « [Clip officiel] », « (Lyrics) »…
 const TITLE_NOISE: &str =
     r"(?i)\s*[\(\[](official|officiel|clip|lyrics?|paroles|audio|visuali[sz]er|music video|hd|hq|4k)\b[^)\]]*[\)\]]";
@@ -70,6 +73,16 @@ struct Line {
     filepath: Option<PathBuf>,
 }
 
+/// Vidéo trouvée par une recherche. Un direct n'a pas de durée : il est écarté à la lecture.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Video {
+    id: String,
+    title: String,
+    duration: f64,
+    channel: Option<String>,
+    view_count: Option<u64>,
+}
+
 #[derive(Default)]
 struct Running {
     pid: Option<u32>,
@@ -81,11 +94,13 @@ pub struct Youtube {
     /// Un seul travail à la fois : les imports partagent le dossier temporaire.
     job: Mutex<()>,
     running: Mutex<Running>,
+    /// Windows refuse de remplacer un programme qui tourne : tenu pendant une recherche et une mise à jour.
+    yt_dlp: Mutex<()>,
 }
 
 impl Youtube {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, job: Mutex::default(), running: Mutex::default() }
+        Self { dir, job: Mutex::default(), running: Mutex::default(), yt_dlp: Mutex::default() }
     }
 
     fn tool(&self, name: &str) -> PathBuf {
@@ -144,9 +159,36 @@ impl Youtube {
             let new = tmp.join("yt-dlp.exe");
             let before = FFMPEG_BYTES + QUICKJS_BYTES;
             download(&format!("{YT_DLP}/yt-dlp.exe"), latest, &new, |n| progress(before + n))?;
+            let _free = self.yt_dlp.lock();
             fs::rename(new, yt_dlp)?;
         }
         Ok(tmp)
+    }
+
+    fn yt_dlp(&self) -> Command {
+        let mut yt_dlp = command(self.tool("yt-dlp.exe"));
+        yt_dlp.args(["--ignore-config", "--encoding", "utf-8", "--socket-timeout", "15", "--cache-dir"]);
+        yt_dlp.arg(self.dir.join("cache"));
+        yt_dlp
+    }
+
+    pub fn search(&self, query: &str) -> Result<Vec<Video>> {
+        let search = || {
+            let _busy = self.yt_dlp.lock();
+            let mut yt_dlp = self.yt_dlp();
+            yt_dlp
+                .args(["--flat-playlist", "--print", "%(.{id,title,duration,channel,view_count})j"])
+                .args(["--", &format!("ytsearch{SEARCH_SIZE}:{query}")]);
+            run(&mut yt_dlp).map(|lines| videos_in(&lines))
+        };
+        // Un yt-dlp trop vieux ne comprend plus YouTube : une mise à jour, puis un second essai.
+        search().or_else(|first| {
+            let updated = self.lock_job().and_then(|_job| self.prepare(&|_| ()));
+            updated.and_then(|_| search()).map_err(|_| {
+                let message = first.to_string();
+                errors_in(&message).into_iter().next().unwrap_or(message).into()
+            })
+        })
     }
 
     /// Un échec sur un titre n'arrête pas une playlist : il est signalé dans le rapport.
@@ -162,15 +204,13 @@ impl Youtube {
 
         let mut quickjs = OsString::from("quickjs:");
         quickjs.push(self.tool("qjs.exe"));
-        let mut yt_dlp = command(self.tool("yt-dlp.exe"));
+        let mut yt_dlp = self.yt_dlp();
         yt_dlp
-            .args(["--ignore-config", "--encoding", "utf-8", "--no-playlist", "--match-filters", "!is_live"])
+            .args(["--no-playlist", "--match-filters", "!is_live"])
             .args(["--js-runtimes", "node", "--js-runtimes"])
             .arg(quickjs)
             .arg("--ffmpeg-location")
             .arg(self.tool("ffmpeg.exe"))
-            .arg("--cache-dir")
-            .arg(self.dir.join("cache"))
             .arg("--download-archive")
             .arg(&known)
             .arg("--paths")
@@ -272,6 +312,10 @@ fn video_url(input: &str) -> Result<Url> {
     }
 }
 
+fn videos_in(lines: &str) -> Vec<Video> {
+    lines.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
 /// « ERROR: [youtube] abc: Video unavailable » donne « Video unavailable ».
 /// Les détails techniques et l'invitation à écrire aux auteurs de yt-dlp sont retirés.
 fn errors_in(stderr: &str) -> Vec<String> {
@@ -371,6 +415,11 @@ mod tests {
         let sums = "aa  yt-dlp\nbb  yt-dlp.exe\ncc  yt-dlp.exe.sig\n";
         assert_eq!(published_hash(sums, "yt-dlp.exe"), Some("bb"));
         assert_eq!(published_hash(sums, "yt-dlp_x86.exe"), None);
+        let videos = videos_in(
+            "{\"id\": \"a\", \"title\": \"Été\", \"duration\": 242, \"channel\": \"Zoé\", \"view_count\": 12}\n\
+             {\"id\": \"direct\", \"title\": \"Radio\", \"channel\": \"Zoé\"}\nWARNING\n",
+        );
+        assert_eq!((videos.len(), videos[0].title.as_str(), videos[0].duration), (1, "Été", 242.0));
     }
 
     #[test]

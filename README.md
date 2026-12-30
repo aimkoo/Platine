@@ -29,9 +29,14 @@ Prérequis : Rust 1.94+, Node 24, Visual Studio avec les outils C++.
 
 Le volume et la forme d'onde de chaque titre sont mesurés une seule fois, en arrière-plan, après l'import.
 
-## Importer depuis YouTube
+## Chercher et télécharger depuis YouTube
 
-Page *YouTube* : coller le lien d'une vidéo ou d'une playlist. L'audio devient un MP3 (environ 190 kbit/s) avec pochette, titre et artiste, puis rejoint la bibliothèque. Une vidéo déjà importée n'est pas retéléchargée.
+Page *YouTube*, un seul champ :
+
+- un titre ou un artiste affiche 24 vidéos avec miniature, durée, chaîne et nombre de vues. Un clic sur une miniature la télécharge, un autre annule. Une fois dans la bibliothèque, elle se lit au clic. Les directs sont écartés ;
+- le lien d'une vidéo ou d'une playlist la télécharge.
+
+La recherche passe par yt-dlp, sans compte ni clé YouTube, et prend environ 3 secondes. L'audio devient un MP3 (environ 190 kbit/s) avec pochette, titre et artiste, puis rejoint la bibliothèque. Une vidéo déjà importée n'est pas retéléchargée.
 
 **YouTube interdit le téléchargement sans autorisation.** À réserver à ses propres vidéos, aux contenus libres ou à ceux dont on a l'accord.
 
@@ -80,7 +85,7 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 - `src/lib/Shelf.svelte`, `Search.svelte` et `Settings.svelte` : étagère d'albums, recherche, réglages.
 - `src/lib/tray.svelte.ts` : icône près de l'horloge et fermeture de la fenêtre.
 - `src/lib/TrackMenu.svelte` et `TagEditor.svelte` : menu d'un titre et éditeur de tags.
-- `src/lib/youtube.svelte.ts` : file des imports YouTube.
+- `src/lib/Youtube.svelte` et `youtube.svelte.ts` : recherche YouTube et file des téléchargements.
 - `src/lib/update.svelte.ts` : recherche et installation des mises à jour.
 - `scripts/release.mjs` et `.github/workflows/release.yml` : publication.
 

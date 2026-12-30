@@ -9,6 +9,7 @@
   import { library, plural, type Track } from "./library.svelte.ts";
   import { notify } from "./toast.svelte.ts";
   import TrackList from "./TrackList.svelte";
+  import { youtube } from "./youtube.svelte.ts";
 
   const MONTH = 30 * 86400;
   /** Ordre au hasard, mais stable tant que la commande n'est pas relancée. */
@@ -56,18 +57,15 @@
 <section aria-live="polite">
   <h2>{title}</h2>
   {#if tracks.length}<TrackList {tracks} />{:else if command}<p class="muted">Aucun titre pour l'instant.</p>{/if}
+  {#if asked && !asked.startsWith("/")}<a class="pill" href="#/youtube" onclick={() => youtube.search(query.trim())}>Chercher sur YouTube</a>{/if}
 </section>
 
 <style>
-  .prompt { display: flex; align-items: center; height: 54px; padding: 0 3px 0 16px; border: 1px solid var(--edge); border-radius: var(--radius); font-size: 18px; }
-  .prompt:focus-within { border-color: var(--text); }
-  .prompt b { color: var(--accent); }
-  .prompt input { flex: 1; height: 48px; padding: 0 12px; border: 0; outline: 0; }
-  .prompt .icon { width: 46px; }
   .commands { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 8px; padding-top: 10px; }
   .commands button { height: 58px; padding: 0 16px; border-radius: var(--radius); }
   .commands [aria-pressed="true"] { background: var(--raised); }
   .commands b, .commands small { display: block; }
   section { padding-top: 22px; }
   h2 { margin-bottom: 6px; }
+  .pill { margin-top: 18px; }
 </style>

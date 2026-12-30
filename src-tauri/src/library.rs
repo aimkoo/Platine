@@ -51,6 +51,7 @@ pub struct Track {
     pub liked_at: Option<i64>,
     pub play_count: i64,
     pub last_played_at: Option<i64>,
+    pub youtube_id: Option<String>,
     #[serde(flatten)]
     pub sound: Sound,
     /// Chemins absolus, recalculés à chaque lecture : le dossier de l'app peut changer (iOS).
@@ -134,7 +135,7 @@ impl Library {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, artist, album, album_artist, disc_no, track_no, duration_ms, added_at, sha256, cover,
-                    liked_at, ifnull(play_count, 0), last_played_at, loudness, peak, wave
+                    liked_at, ifnull(play_count, 0), last_played_at, loudness, peak, wave, youtube_id
              FROM tracks LEFT JOIN
                   (SELECT track_id, count(*) AS play_count, max(played_at) AS last_played_at
                    FROM plays GROUP BY track_id) ON track_id = id
@@ -157,6 +158,7 @@ impl Library {
                 play_count: r.get(12)?,
                 last_played_at: r.get(13)?,
                 sound: Sound { loudness: r.get(14)?, peak: r.get(15)?, wave: r.get(16)? },
+                youtube_id: r.get(17)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -518,6 +520,7 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         let (nina, zoe) = (&tracks[0], &tracks[1]);
         assert_eq!((nina.artist.as_str(), nina.title.as_str()), ("Nina", "Sans tag"));
+        assert_eq!((nina.youtube_id.as_deref(), &zoe.youtube_id), (Some("abc"), &None));
         assert_eq!((zoe.title.as_str(), zoe.album_artist.as_str(), zoe.track_no), ("Été indien", "Zoé", Some(3)));
         assert!((2000..2200).contains(&zoe.duration_ms), "durée {}", zoe.duration_ms);
         assert!(zoe.path.exists() && zoe.cover.as_ref().unwrap().exists());
