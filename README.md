@@ -74,6 +74,7 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 - `src-tauri/src/measure.rs` : volume perçu, crête et forme d'onde d'un MP3.
 - `src-tauri/src/lib.rs` : les commandes que l'interface peut appeler.
 - `src-tauri/src/schema.sql` et `schema-0.4.sql` : schéma de la base. Une fois publiés, ils ne changent plus : ajouter une étape à `MIGRATIONS`, dans `library.rs`.
+- `src-tauri/installateur.nsh` : remplace ou désinstalle Platine même si Windows garde `platine.exe` verrouillé après un blocage.
 - `src/lib/queue.ts` : file d'attente, aléatoire, répétition. Fonctions pures.
 - `src/lib/player.svelte.ts` : lecture audio, fondu, égaliseur, minuterie, mix, touches média, historique.
 - `src/lib/deck.ts` : une platine. Il y en a deux, pour le fondu.
