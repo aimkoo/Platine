@@ -67,7 +67,8 @@ class Youtube {
   /** Dernière recherche lancée, de titres ou d'albums : l'autre onglet la reprend. */
   asked = "";
   seeking = $state("");
-  albums = $state.raw<{ query: string; list: Album[] } | null>(null);
+  /** `paid` : albums trouvés mais réservés à YouTube Music Premium, donc écartés. */
+  albums = $state.raw<{ query: string; list: Album[]; paid: number } | null>(null);
   /** Album ouvert. `tracks` est `null` tant que la liste n'a pas répondu. */
   album = $state.raw<{ info: Album; tracks: Video[] | null } | null>(null);
   /** Suites possibles du texte tapé. */
@@ -158,8 +159,8 @@ class Youtube {
     this.#typed = "";
     this.ideas = [];
     try {
-      const list = await invoke<Album[]>("youtube_albums", { query });
-      if (this.seeking === query) this.albums = { query, list };
+      const answer = await invoke<{ list: Album[]; paid: number }>("youtube_albums", { query });
+      if (this.seeking === query) this.albums = { query, ...answer };
     } catch (e) {
       if (this.seeking === query) notify(`Recherche impossible : ${e}`);
     } finally {

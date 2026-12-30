@@ -5,7 +5,7 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
   import { absorb, shock } from "./fx.ts";
-  import { albumKey, formatTime, library } from "./library.svelte.ts";
+  import { albumKey, formatTime, library, plural } from "./library.svelte.ts";
   import { coverUrl } from "./pixels.ts";
   import { player } from "./player.svelte.ts";
   import { albumLink, isBusy, isLink, linkTo, youtube, type Album, type Job, type Video } from "./youtube.svelte.ts";
@@ -212,8 +212,9 @@
       {#each { length: 10 }, i}<div class="waiting" style:animation-delay="{i * 90}ms"><img src={coverUrl(null, youtube.seeking + i)} alt="" /></div>{/each}
     </div>
   {:else if youtube.albums}
-    {const { query, list } = $derived(youtube.albums)}
-    <h2>{list.length ? `Albums pour « ${query} »` : `Aucun album sur YouTube pour « ${query} »`}</h2>
+    {const { query, list, paid } = $derived(youtube.albums)}
+    <h2>{list.length ? `Albums pour « ${query} »` : `Aucun album gratuit pour « ${query} »`}</h2>
+    {#if paid}<p class="muted paid">Réservé à YouTube Music Premium, donc masqué : {plural(paid, "album")}.</p>{/if}
     <ul class="grid albums">
       {#each list as album, i (album.id)}
         {const job = $derived(jobs.get(albumLink(album.id)))}
@@ -272,6 +273,7 @@
 {/if}
 
 <style>
+  .paid { margin: -6px 0 16px; }
   .kinds { gap: 0 24px; margin-top: -10px; padding-bottom: 12px; font-size: 16px; font-weight: 700; }
   .grid.albums { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
   .albums .cover, .albums .waiting img { aspect-ratio: 1; }

@@ -42,6 +42,12 @@ const SUGGEST: &str = "https://suggestqueries.google.com/complete/search?client=
 
 /// Recherche de YouTube Music, réduite aux albums par `ALBUMS_ONLY`. yt-dlp la lit aussi, mais sans titre ni pochette.
 const MUSIC: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+/// Contenu d'un album, réduit à un champ court : seule compte sa présence. Un album réservé aux abonnés
+/// de YouTube Music Premium répond sans contenu.
+const CONTENTS: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&fields=contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.trackingParams";
+/// La recherche lit la page suivante tant qu'elle a moins d'albums gratuits que ça, sans dépasser `PAGES`.
+const ENOUGH_ALBUMS: usize = 15;
+const PAGES: usize = 5;
 const ALBUMS_ONLY: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA==";
 /// Début de l'identifiant d'une playlist faite par YouTube pour un album officiel.
 const ALBUM_ID: &str = "OLAK5uy_";
@@ -98,8 +104,15 @@ pub struct Video {
     playlist_index: Option<u32>,
 }
 
+/// Albums gratuits d'une recherche. `paid` compte ceux qui demandent un abonnement, écartés.
+#[derive(Default, Serialize)]
+pub struct Albums {
+    list: Vec<Album>,
+    paid: usize,
+}
+
 /// Album officiel, trouvé par une recherche. `id` est celui de la playlist de ses titres.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Album {
     id: String,
     title: String,
@@ -253,22 +266,23 @@ impl Youtube {
         })
     }
 
-    pub fn albums(query: &str) -> Result<Vec<Album>> {
-        let body = serde_json::json!({
-            "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "fr" } },
-            "query": query,
-            "params": ALBUMS_ONLY,
-        });
-        // Par l'entrée standard : en argument, curl perdrait les accents.
-        let mut curl = curl(MUSIC);
-        curl.args(["--max-time", "15", "--header", "Content-Type: application/json", "--data-binary", "@-"]);
-        let mut child = curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        child.stdin.take().expect("entrée demandée").write_all(body.to_string().as_bytes())?;
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    pub fn albums(query: &str) -> Result<Albums> {
+        let mut albums = Albums::default();
+        let mut seen = HashSet::new();
+        let mut ask = serde_json::json!({ "query": query, "params": ALBUMS_ONLY });
+        for _ in 0..PAGES {
+            let answer = music(MUSIC, &[ask])?.remove(0);
+            let page: Vec<_> = albums_in(&answer).into_iter().filter(|album| seen.insert(album.id.clone())).collect();
+            for (album, free) in page.iter().zip(are_free(&page)?) {
+                if free { albums.list.push(album.clone()) } else { albums.paid += 1 }
+            }
+            let mut next = vec![];
+            find_all(&answer, "nextContinuationData", &mut next);
+            let Some(next) = next.first().filter(|_| albums.list.len() < ENOUGH_ALBUMS) else { break };
+            ask = serde_json::json!({ "continuation": next["continuation"] });
         }
-        Ok(albums_in(&serde_json::from_slice(&output.stdout)?))
+        albums.list.sort_by_key(|album| album.kind == "Single");
+        Ok(albums)
     }
 
     /// Titres d'un album, dans l'ordre.
@@ -442,7 +456,7 @@ fn albums_in(answer: &Value) -> Vec<Album> {
         find_all(value, key, &mut found);
         found
     };
-    let mut albums: Vec<Album> = all(answer, "musicResponsiveListItemRenderer")
+    all(answer, "musicResponsiveListItemRenderer")
         .into_iter()
         .filter_map(|item| {
             // Première colonne : le titre. Deuxième : « Album • Artiste • 2001 ».
@@ -464,11 +478,7 @@ fn albums_in(answer: &Value) -> Vec<Album> {
                 cover: pictures.last()?["url"].as_str()?.into(),
             })
         })
-        .collect();
-    let mut seen = HashSet::new();
-    albums.retain(|album| seen.insert(album.id.clone()));
-    albums.sort_by_key(|album| album.kind == "Single");
-    albums
+        .collect()
 }
 
 /// Pochette d'un album. L'adresse vient de la page : seul le serveur d'images de YouTube est accepté.
@@ -500,6 +510,7 @@ fn errors_in(stderr: &str) -> Vec<String> {
     let errors = stderr.lines().filter_map(|line| line.strip_prefix("ERROR: "));
     errors
         .map(|e| if e.starts_with('[') { e.split_once(": ").map_or(e, |(_, message)| message) } else { e })
+        .map(|e| if e.contains("Music Premium members") { "Réservé aux abonnés de YouTube Music Premium" } else { e })
         .map(|e| {
             ["; please report", " (caused by "].iter().fold(e, |e, end| e.split(end).next().unwrap_or(e)).to_owned()
         })
@@ -520,6 +531,45 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 }
 
 /// `curl` et `tar` sont fournis avec Windows 10 et 11.
+/// Pose les questions à YouTube Music dans une seule connexion. Une réponse par question, dans l'ordre.
+fn music(url: &str, asks: &[Value]) -> Result<Vec<Value>> {
+    let transfer = |ask: &Value| {
+        let mut body = ask.clone();
+        let client = serde_json::json!({ "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "fr" });
+        body["context"] = serde_json::json!({ "client": client });
+        // Une chaîne JSON protège les guillemets comme curl les attend.
+        let (url, body) = (Value::from(url), Value::from(body.to_string()));
+        let limits = "fail\nproto = \"=https\"\nretry = 2\nmax-time = 15";
+        format!("url = {url}\ndata = {body}\nheader = \"Content-Type: application/json\"\n{limits}\n")
+    };
+    let config = asks.iter().map(transfer).collect::<Vec<_>>().join("next\n");
+    // Par l'entrée standard : en argument, curl perdrait les accents.
+    let mut curl = command("curl");
+    curl.args(["--silent", "--show-error", "--config", "-"]);
+    let mut child = curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    child.stdin.take().expect("entrée demandée").write_all(config.as_bytes())?;
+    let output = child.wait_with_output()?;
+    let answers: Vec<Value> =
+        serde_json::Deserializer::from_slice(&output.stdout).into_iter().collect::<std::result::Result<_, _>>()?;
+    // Une question sans réponse décalerait toutes les suivantes.
+    if answers.len() != asks.len() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    Ok(answers)
+}
+
+/// Pour chaque album, s'il s'écoute sans abonnement.
+fn are_free(albums: &[Album]) -> Result<Vec<bool>> {
+    let asks: Vec<_> = albums.iter().map(|a| serde_json::json!({ "browseId": format!("VL{}", a.id) })).collect();
+    // Quatre par connexion : une page entière prend le temps de quatre réponses.
+    let answers = thread::scope(|scope| {
+        let jobs: Vec<_> =
+            asks.chunks(4).map(|asks| scope.spawn(|| music(CONTENTS, asks).map_err(|e| e.to_string()))).collect();
+        jobs.into_iter().map(|job| job.join().expect("tri des albums")).collect::<std::result::Result<Vec<_>, _>>()
+    })?;
+    Ok(answers.iter().flatten().map(|answer| answer.get("contents").is_some()).collect())
+}
+
 fn curl(url: &str) -> Command {
     let mut curl = command("curl");
     curl.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--retry", "2"]);
@@ -588,8 +638,10 @@ mod tests {
     #[test]
     fn reads_yt_dlp_output() {
         let stderr = "WARNING: rien\nERROR: [youtube] abc: Private video. Sign in\r\nERROR: Postprocessing: raté\n\
+                      ERROR: [youtube] abc: This video is only available to Music Premium members\n\
                       ERROR: [youtube] abc: Pas de réseau (caused by X('y')); please report this issue on Z\n";
-        assert_eq!(errors_in(stderr), ["Private video. Sign in", "Postprocessing: raté", "Pas de réseau"]);
+        let premium = "Réservé aux abonnés de YouTube Music Premium";
+        assert_eq!(errors_in(stderr), ["Private video. Sign in", "Postprocessing: raté", premium, "Pas de réseau"]);
         let sums = "aa  yt-dlp\nbb  yt-dlp.exe\ncc  yt-dlp.exe.sig\n";
         assert_eq!(published_hash(sums, "yt-dlp.exe"), Some("bb"));
         assert_eq!(published_hash(sums, "yt-dlp_x86.exe"), None);
@@ -613,6 +665,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "appelle YouTube"]
+    fn keeps_free_albums() {
+        let albums = Youtube::albums("jul rien à prouver").unwrap();
+        eprintln!("{} gratuits, {} masqués", albums.list.len(), albums.paid);
+        assert!(albums.paid > 0 && !albums.list.is_empty());
+        assert!(albums.list.iter().all(|a| a.title != "Rien à prouver" || a.artist != "JUL"));
+        assert_eq!(Youtube::albums("daft punk discovery").unwrap().list[0].title, "Discovery");
+    }
+
+    #[test]
     fn reads_albums() {
         let item = |title: &str, details: &[&str], list: &str| {
             let runs = |texts: &[&str]| {
@@ -630,7 +692,6 @@ mod tests {
             item("Seul", &["Single", " • ", "Zoé", " et ", "Léo", " • ", "2020"], "OLAK5uy_a-1"),
             item("Été", &["Album", " • ", "Zoé", " • ", "2001"], "OLAK5uy_b_2"),
             item("Sans année", &["EP", " • ", "Zoé"], "OLAK5uy_c"),
-            item("Été", &["Album", " • ", "Zoé", " • ", "2001"], "OLAK5uy_b_2"),
             item("Playlist d'un fan", &["Album", " • ", "Zoé", " • ", "2001"], "PL1"),
             { "musicResponsiveListItemRenderer": { "autre": 1 } },
         ] }] });
@@ -640,9 +701,9 @@ mod tests {
         assert_eq!(
             read,
             [
+                ["Seul", "Zoé et Léo", "Single", "2020", "OLAK5uy_a-1"],
                 ["Été", "Zoé", "Album", "2001", "OLAK5uy_b_2"],
                 ["Sans année", "Zoé", "EP", "", "OLAK5uy_c"],
-                ["Seul", "Zoé et Léo", "Single", "2020", "OLAK5uy_a-1"],
             ]
         );
         assert_eq!(albums[0].cover, "https://a/grande");

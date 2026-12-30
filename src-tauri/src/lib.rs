@@ -142,7 +142,7 @@ fn youtube_similar(youtube: State<Youtube>, id: String, limit: u32) -> CommandRe
 }
 
 #[tauri::command(async)]
-fn youtube_albums(query: String) -> CommandResult<Vec<youtube::Album>> {
+fn youtube_albums(query: String) -> CommandResult<youtube::Albums> {
     Youtube::albums(&query).map_err(|e| e.to_string())
 }
 

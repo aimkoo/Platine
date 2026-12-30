@@ -37,7 +37,7 @@ Page *YouTube*, un seul champ :
 - un titre ou un artiste affiche 24 vidéos avec miniature, durée, chaîne et nombre de vues. Un clic sur une miniature la télécharge, un autre annule. Une fois dans la bibliothèque, elle se lit au clic. Les directs sont écartés ;
 - le lien d'une vidéo ou d'une playlist la télécharge.
 
-L'onglet *Albums* cherche les albums officiels de YouTube Music : pochette, artiste et année. Un clic sur la pochette ouvre la liste des titres, à télécharger un par un ou d'un coup. Les titres arrivent dans *Bibliothèque > Albums* sous un même album, numérotés, avec la pochette de l'album. Un titre déjà téléchargé par ailleurs n'est pas repris.
+L'onglet *Albums* cherche les albums officiels de YouTube Music : pochette, artiste et année. Un clic sur la pochette ouvre la liste des titres, à télécharger un par un ou d'un coup. Les titres arrivent dans *Bibliothèque > Albums* sous un même album, numérotés, avec la pochette de l'album. Un titre déjà téléchargé par ailleurs n'est pas repris. Les albums réservés aux abonnés de YouTube Music Premium sont écartés des résultats.
 
 Deux sortes de suggestions :
 
