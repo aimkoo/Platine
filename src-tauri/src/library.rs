@@ -1,11 +1,13 @@
-//! Bibliothèque : SQLite pour les métadonnées, un dossier pour les MP3 et les pochettes.
+//! Bibliothèque : SQLite pour les métadonnées, un dossier pour la musique et les pochettes.
 //! Aucun lien avec Tauri ici : ce module servira tel quel sur mobile.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{Cursor, ErrorKind},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 use lofty::{
@@ -19,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::measure::measure;
+use crate::{measure::measure, opus};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -34,7 +36,12 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE tracks ADD COLUMN loudness REAL;
      ALTER TABLE tracks ADD COLUMN peak REAL;
      ALTER TABLE tracks ADD COLUMN wave TEXT",
+    // Extension du fichier dans `music` : `mp3` ou `opus`.
+    "ALTER TABLE tracks ADD COLUMN format TEXT NOT NULL DEFAULT 'mp3'",
 ];
+
+/// En dessous, un MP3 convertible ne gagnerait presque rien : il reste tel quel. En kbit/s.
+const HEAVY: u32 = 220;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +79,15 @@ pub struct Measured {
     id: i64,
     #[serde(flatten)]
     sound: Sound,
+}
+
+/// Titre dont le MP3 vient d'être remplacé.
+#[derive(Debug, Serialize)]
+pub struct Lightened {
+    id: i64,
+    path: PathBuf,
+    /// Octets gagnés.
+    saved: u64,
 }
 
 /// Ce que l'éditeur de tags peut changer. Sans `cover`, la pochette reste la même.
@@ -115,7 +131,9 @@ impl Library {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut conn)?;
-        Ok(Self { conn: Mutex::new(conn), dir })
+        let library = Self { conn: Mutex::new(conn), dir };
+        library.drop_replaced(None)?;
+        Ok(library)
     }
 
     /// Les seuls dossiers que l'interface a le droit de lire.
@@ -127,15 +145,15 @@ impl Library {
         self.conn.lock().expect("verrou SQLite empoisonné")
     }
 
-    fn music(&self, sha256: &str) -> PathBuf {
-        self.dir.join("music").join(format!("{sha256}.mp3"))
+    fn music(&self, sha256: &str, format: &str) -> PathBuf {
+        self.dir.join("music").join(format!("{sha256}.{format}"))
     }
 
     pub fn tracks(&self) -> Result<Vec<Track>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, artist, album, album_artist, disc_no, track_no, duration_ms, added_at, sha256, cover,
-                    liked_at, ifnull(play_count, 0), last_played_at, loudness, peak, wave, youtube_id
+                    liked_at, ifnull(play_count, 0), last_played_at, loudness, peak, wave, youtube_id, format
              FROM tracks LEFT JOIN
                   (SELECT track_id, count(*) AS play_count, max(played_at) AS last_played_at
                    FROM plays GROUP BY track_id) ON track_id = id
@@ -152,7 +170,7 @@ impl Library {
                 track_no: r.get(6)?,
                 duration_ms: r.get(7)?,
                 added_at: r.get(8)?,
-                path: self.music(&r.get::<_, String>(9)?),
+                path: self.music(&r.get::<_, String>(9)?, &r.get::<_, String>(18)?),
                 cover: r.get::<_, Option<String>>(10)?.map(|c| self.dir.join("covers").join(c)),
                 liked_at: r.get(11)?,
                 play_count: r.get(12)?,
@@ -191,7 +209,7 @@ impl Library {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Copie le MP3 dans la bibliothèque : l'original peut ensuite être déplacé ou supprimé.
+    /// Copie le fichier dans la bibliothèque : l'original peut ensuite être déplacé ou supprimé.
     pub fn import(&self, source: &Path, youtube_id: Option<&str>) -> Result<Import> {
         let bytes = fs::read(source)?;
         let sha256 = hex_sha256(&bytes);
@@ -201,10 +219,11 @@ impl Library {
             return Ok(Import::Duplicate);
         }
 
-        let file = Probe::new(Cursor::new(&bytes)).set_file_type(FileType::Mpeg).read()?;
+        let format = if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("opus")) { "opus" } else { "mp3" };
+        let file = Probe::new(Cursor::new(&bytes)).set_file_type(file_type(format)).read()?;
         let duration_ms = i64::try_from(file.properties().duration().as_millis())?;
         if duration_ms == 0 {
-            return Err("aucun son MP3 dans ce fichier".into());
+            return Err("aucun son dans ce fichier".into());
         }
         let tag = file.primary_tag().or_else(|| file.first_tag());
         let text = |value: Option<&str>| value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
@@ -221,11 +240,11 @@ impl Library {
         let album_artist = text(tag.and_then(|t| t.get_string(ItemKey::AlbumArtist))).unwrap_or_else(|| artist.clone());
         let cover = tag.map(|t| self.save_cover(t)).transpose()?.flatten();
 
-        write_atomic(&self.music(&sha256), &bytes)?;
+        write_atomic(&self.music(&sha256, format), &bytes)?;
         let inserted = self.conn().execute(
             "INSERT INTO tracks (sha256, title, artist, album, album_artist, disc_no, track_no, duration_ms, cover,
-                                 youtube_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (sha256) DO NOTHING",
+                                 youtube_id, format)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (sha256) DO NOTHING",
             params![
                 sha256,
                 title,
@@ -236,7 +255,8 @@ impl Library {
                 tag.and_then(|t| t.track()),
                 duration_ms,
                 cover,
-                youtube_id
+                youtube_id,
+                format
             ],
         )?;
         Ok(if inserted == 1 { Import::Added } else { Import::Duplicate })
@@ -268,7 +288,10 @@ impl Library {
         let conn = self.conn();
         let (sha256, cover): (String, Option<String>) =
             conn.query_row("SELECT sha256, cover FROM tracks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        remove_if_present(&self.music(&sha256))?;
+        // Les deux : un MP3 remplacé pendant sa lecture attend encore d'être effacé.
+        for format in ["mp3", "opus"] {
+            remove_if_present(&self.music(&sha256, format))?;
+        }
         conn.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
         self.drop_unused_cover(&conn, cover)
     }
@@ -280,7 +303,7 @@ impl Library {
         if used { Ok(()) } else { remove_if_present(&self.dir.join("covers").join(cover)) }
     }
 
-    /// Corrige les tags dans la base et dans la copie du MP3, jamais dans le fichier d'origine.
+    /// Corrige les tags dans la base et dans la copie du fichier, jamais dans l'original.
     /// `sha256` ne change pas : il reconnaît le fichier importé, pour refuser un doublon.
     pub fn edit(&self, id: i64, tags: &Tags) -> Result<()> {
         let [title, artist, album, album_artist] =
@@ -291,13 +314,13 @@ impl Library {
         let album_artist = if album_artist.is_empty() { artist } else { album_artist };
 
         let conn = self.conn();
-        let (sha256, old_cover): (String, Option<String>) =
-            conn.query_row("SELECT sha256, cover FROM tracks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let mut mp3 = Cursor::new(fs::read(self.music(&sha256))?);
-        let file = Probe::new(&mut mp3).set_file_type(FileType::Mpeg).read()?;
-        let mut tag =
-            file.primary_tag().or_else(|| file.first_tag()).cloned().unwrap_or_else(|| Tag::new(TagType::Id3v2));
-        tag.re_map(TagType::Id3v2);
+        let (sha256, old_cover, format): (String, Option<String>, String) =
+            conn.query_row("SELECT sha256, cover, format FROM tracks WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let path = self.music(&sha256, &format);
+        let mut bytes = fs::read(&path)?;
+        let mut tag = tag_of(&bytes, &format)?;
         for (key, value) in [
             (ItemKey::TrackTitle, title),
             (ItemKey::TrackArtist, artist),
@@ -331,9 +354,8 @@ impl Library {
             None => old_cover.clone(),
         };
 
-        mp3.set_position(0);
-        tag.save_to(&mut mp3, WriteOptions::default())?;
-        write_atomic(&self.music(&sha256), mp3.get_ref())?;
+        write_tag(&mut bytes, &tag)?;
+        write_atomic(&path, &bytes)?;
         conn.execute(
             "UPDATE tracks SET title = ?2, artist = ?3, album = ?4, album_artist = ?5, disc_no = ?6, track_no = ?7,
                                cover = ?8 WHERE id = ?1",
@@ -353,24 +375,94 @@ impl Library {
     }
 
     /// Mesure un titre qui ne l'a pas encore été, `first` avant les autres. `None` : il n'en reste aucun.
-    pub fn measure_next(&self, first: Option<i64>) -> Result<Option<Measured>> {
-        let next: Option<(i64, String)> = self
+    /// Sans `ffmpeg`, un titre en Opus attend.
+    pub fn measure_next(&self, first: Option<i64>, ffmpeg: &Path) -> Result<Option<Measured>> {
+        let next: Option<(i64, String, String)> = self
             .conn()
             .query_row(
-                "SELECT id, sha256 FROM tracks WHERE wave IS NULL ORDER BY id = ?1 DESC, id DESC LIMIT 1",
-                [first],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT id, sha256, format FROM tracks WHERE wave IS NULL AND (format = 'mp3' OR ?2)
+                 ORDER BY id = ?1 DESC, id DESC LIMIT 1",
+                (first, ffmpeg.exists()),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((id, sha256)) = next else { return Ok(None) };
+        let Some((id, sha256, format)) = next else { return Ok(None) };
         // Un fichier illisible est noté comme mesuré, sinon il reviendrait sans fin.
-        let found = measure(&self.music(&sha256)).unwrap_or_default();
+        let found = measure(&self.music(&sha256, &format), ffmpeg).unwrap_or_default();
         let sound = Sound { loudness: found.loudness, peak: Some(found.peak), wave: Some(found.wave) };
         self.conn().execute(
             "UPDATE tracks SET loudness = ?2, peak = ?3, wave = ?4 WHERE id = ?1",
             (id, sound.loudness, sound.peak, &sound.wave),
         )?;
         Ok(Some(Measured { id, sound }))
+    }
+
+    /// Convertit en Opus le premier MP3 lourd après le titre `after`. `None` : il n'en reste aucun.
+    /// Le MP3 n'est effacé qu'à l'appel suivant, et jamais pendant sa lecture : la musique ne se coupe pas.
+    // ponytail: un MP3 abîmé est réessayé à chaque lancement, le noter dans la base s'il y en a beaucoup.
+    pub fn lighten_next(&self, after: i64, playing: Option<i64>, ffmpeg: &Path) -> Result<Option<Lightened>> {
+        self.drop_replaced(playing)?;
+        let waiting: Vec<(i64, String, i64)> = self
+            .conn()
+            .prepare("SELECT id, sha256, duration_ms FROM tracks WHERE format = 'mp3' AND id > ?1 ORDER BY id")?
+            .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, sha256, duration_ms) in waiting {
+            let mp3 = self.music(&sha256, "mp3");
+            // La taille écarte presque tout sans ouvrir le fichier. Une grosse pochette peut la gonfler.
+            let kbps = |bytes: u64| bytes * 8 / duration_ms.unsigned_abs().max(1);
+            if fs::metadata(&mp3).map_or(0, |m| kbps(m.len())) < HEAVY.into() || bitrate(&mp3).unwrap_or(0) < HEAVY {
+                continue;
+            }
+            let partial = self.music(&sha256, "part");
+            let light = opus::encode(ffmpeg, &mp3, &partial).and_then(|()| Ok(fs::read(&partial)?));
+            remove_if_present(&partial)?;
+            // Un MP3 que ffmpeg ne sait pas lire reste tel quel, et n'arrête pas les autres.
+            let Ok(light) = light else { continue };
+            if let Some(done) = self.replace(id, &sha256, light)? {
+                return Ok(Some(done));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Met `light` à la place du MP3, avec ses tags et sa pochette. Refuse s'il manque du son.
+    fn replace(&self, id: i64, sha256: &str, mut light: Vec<u8>) -> Result<Option<Lightened>> {
+        // Verrou tenu jusqu'au bout : l'éditeur de tags ou une suppression ne peuvent pas passer entre les deux.
+        let conn = self.conn();
+        let Ok(heavy) = fs::read(self.music(sha256, "mp3")) else { return Ok(None) };
+        let length = |bytes: &[u8], format| -> Result<Duration> {
+            Ok(Probe::new(Cursor::new(bytes)).set_file_type(file_type(format)).read()?.properties().duration())
+        };
+        let gap = length(&heavy, "mp3")?.abs_diff(length(&light, "opus")?);
+        if gap.as_millis() > 200 {
+            return Ok(None);
+        }
+        let mut tag = tag_of(&heavy, "mp3")?;
+        tag.re_map(TagType::VorbisComments);
+        write_tag(&mut light, &tag)?;
+        let Some(saved) = (heavy.len() as u64).checked_sub(light.len() as u64) else { return Ok(None) };
+        let path = self.music(sha256, "opus");
+        write_atomic(&path, &light)?;
+        conn.execute("UPDATE tracks SET format = 'opus' WHERE id = ?1", [id])?;
+        Ok(Some(Lightened { id, path, saved }))
+    }
+
+    /// Efface les MP3 déjà remplacés, sauf celui du titre `playing` : l'interface le lit encore.
+    fn drop_replaced(&self, playing: Option<i64>) -> Result<()> {
+        let conn = self.conn();
+        let replaced: HashSet<String> = conn
+            .prepare("SELECT sha256 FROM tracks WHERE format = 'opus' AND id IS NOT ?1")?
+            .query_map([playing], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for file in fs::read_dir(self.dir.join("music"))?.flatten().map(|entry| entry.path()) {
+            let name = file.file_stem().and_then(|stem| stem.to_str());
+            if file.extension().is_some_and(|e| e == "mp3") && name.is_some_and(|name| replaced.contains(name)) {
+                // Fichier occupé : il partira au prochain passage.
+                let _ = fs::remove_file(file);
+            }
+        }
+        Ok(())
     }
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -448,6 +540,31 @@ pub fn find_mp3(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     }
     found.sort();
     (found, failed)
+}
+
+fn file_type(format: &str) -> FileType {
+    if format == "opus" { FileType::Opus } else { FileType::Mpeg }
+}
+
+fn bitrate(mp3: &Path) -> Result<u32> {
+    let file = Probe::open(mp3)?.set_file_type(FileType::Mpeg).read()?;
+    Ok(file.properties().audio_bitrate().unwrap_or(0))
+}
+
+/// Tags du fichier, prêts à être changés puis réécrits par `write_tag`.
+fn tag_of(bytes: &[u8], format: &str) -> Result<Tag> {
+    let kind = file_type(format).primary_tag_type();
+    let file = Probe::new(Cursor::new(bytes)).set_file_type(file_type(format)).read()?;
+    let mut tag = file.primary_tag().or_else(|| file.first_tag()).cloned().unwrap_or_else(|| Tag::new(kind));
+    tag.re_map(kind);
+    Ok(tag)
+}
+
+fn write_tag(bytes: &mut Vec<u8>, tag: &Tag) -> Result<()> {
+    let mut file = Cursor::new(std::mem::take(bytes));
+    tag.save_to(&mut file, WriteOptions::default())?;
+    *bytes = file.into_inner();
+    Ok(())
 }
 
 pub fn hex_sha256(bytes: &[u8]) -> String {
@@ -583,7 +700,7 @@ mod tests {
         assert_eq!(library.import(&a, None).unwrap(), Import::Duplicate);
 
         // Chaque titre est mesuré une fois, celui demandé en premier. Un silence n'a pas de volume.
-        let measured: Vec<_> = std::iter::from_fn(|| library.measure_next(Some(id)).unwrap()).collect();
+        let measured: Vec<_> = std::iter::from_fn(|| library.measure_next(Some(id), Path::new("")).unwrap()).collect();
         assert_eq!((measured.len(), measured[0].id), (3, id));
         assert!(library.tracks().unwrap().iter().all(|t| t.sound.loudness.is_none() && t.sound.wave.is_some()));
 
@@ -611,6 +728,58 @@ mod tests {
     }
 
     #[test]
+    fn opus_takes_the_place_of_a_heavy_mp3() {
+        let (root, library) = workspace("opus");
+        // Deux fichiers de 3 s, le plus lourd en MP3.
+        let (mp3, light) = (root.join("src/lourd.mp3"), fs::read("tests/ton.opus").unwrap());
+        fs::write(&mp3, silence(115)).unwrap();
+        library.import(&mp3, None).unwrap();
+        let track = |library: &Library| library.tracks().unwrap().remove(0);
+        let before = track(&library);
+        let image = root.join("1.png");
+        fs::write(&image, b"\x89PNG\r\n\x1a\n1").unwrap();
+        let tags = |title: &str, cover| Tags { title: title.into(), artist: "Zoé".into(), cover, ..Tags::default() };
+        library.edit(before.id, &tags("Août", Some(image))).unwrap();
+        let sha256 = before.path.file_stem().unwrap().to_str().unwrap();
+
+        // Il manque du son : le MP3 reste.
+        fs::write(&before.path, silence(400)).unwrap();
+        assert!(library.replace(before.id, sha256, light.clone()).unwrap().is_none());
+        assert_eq!(track(&library).path, before.path);
+        fs::write(&before.path, silence(115)).unwrap();
+        library.edit(before.id, &tags("Août", track(&library).cover)).unwrap();
+
+        // Le MP3 qui joue reste lisible jusqu'au passage suivant.
+        let done = library.replace(before.id, sha256, light).unwrap().unwrap();
+        assert!(done.saved > 1_000 && done.path.exists());
+        library.lighten_next(0, Some(before.id), Path::new("")).unwrap();
+        assert!(before.path.exists());
+        library.lighten_next(0, None, Path::new("")).unwrap();
+        assert!(!before.path.exists());
+
+        // Les tags et la pochette ont suivi, dans la base et dans le fichier.
+        let after = track(&library);
+        assert_eq!((after.path == done.path, after.title.as_str(), after.cover.is_some()), (true, "Août", true));
+        let copy = root.join("copie.opus");
+        fs::copy(&after.path, &copy).unwrap();
+        assert_eq!(library.import(&copy, None).unwrap(), Import::Added);
+        let twin = library.tracks().unwrap().into_iter().find(|t| t.id != after.id).unwrap();
+        assert_eq!((twin.title.as_str(), twin.artist.as_str(), &twin.cover), ("Août", "Zoé", &after.cover));
+        assert!(twin.path.extension().unwrap() == "opus" && twin.duration_ms.abs_diff(after.duration_ms) < 200);
+
+        // L'éditeur sait écrire dans un Opus, l'original reste un doublon, et sans ffmpeg la mesure attend.
+        library.edit(twin.id, &tags("Mai", None)).unwrap();
+        let mai = tag_of(&fs::read(&twin.path).unwrap(), "opus").unwrap();
+        assert_eq!((mai.title().as_deref(), mai.pictures().len()), (Some("Mai"), 1));
+        assert_eq!(library.import(&mp3, None).unwrap(), Import::Duplicate);
+        assert!(library.measure_next(None, Path::new("absent.exe")).unwrap().is_none());
+        library.delete(after.id).unwrap();
+        assert!(!after.path.exists() && twin.path.exists());
+        drop(library);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reopen_keeps_data_and_refuses_newer_schema() {
         let (root, library) = workspace("migration");
         let file = root.join("src/a.mp3");
@@ -623,6 +792,7 @@ mod tests {
                 "DROP TABLE plays; DROP TABLE playlist_tracks; DROP TABLE playlists;
                  ALTER TABLE tracks DROP COLUMN loudness; ALTER TABLE tracks DROP COLUMN peak;
                  ALTER TABLE tracks DROP COLUMN wave; ALTER TABLE tracks DROP COLUMN liked_at; ALTER TABLE tracks DROP COLUMN youtube_id;
+                 ALTER TABLE tracks DROP COLUMN format;
                  PRAGMA user_version = 1",
             )
             .unwrap();

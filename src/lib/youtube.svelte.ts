@@ -111,7 +111,7 @@ class Youtube {
         job.percent = 0;
       } else {
         job.percent = e.percent;
-        if (e.percent >= 100) job.detail = `${place}Conversion en MP3…`;
+        if (e.percent >= 100) job.detail = `${place}Ajout à la bibliothèque…`;
       }
     };
     try {

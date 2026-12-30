@@ -111,6 +111,10 @@ impl Youtube {
         ["yt-dlp.exe", "ffmpeg.exe", "qjs.exe"].iter().all(|name| self.tool(name).exists())
     }
 
+    pub fn ffmpeg(&self) -> PathBuf {
+        self.tool("ffmpeg.exe")
+    }
+
     fn lock_job(&self) -> Result<MutexGuard<'_, ()>> {
         self.job.try_lock().map_err(|_| "un import YouTube est déjà en cours".into())
     }
@@ -210,13 +214,15 @@ impl Youtube {
             .args(["--js-runtimes", "node", "--js-runtimes"])
             .arg(quickjs)
             .arg("--ffmpeg-location")
-            .arg(self.tool("ffmpeg.exe"))
+            .arg(self.ffmpeg())
             .arg("--download-archive")
             .arg(&known)
             .arg("--paths")
             .arg(&tmp)
-            .args(["--output", "%(id)s.%(ext)s", "--format", "bestaudio/best"])
-            .args(["--extract-audio", "--audio-format", "mp3", "--audio-quality", "2"])
+            .args(["--output", "%(id)s.%(ext)s", "--format", "bestaudio[acodec=opus]/bestaudio/best"])
+            // YouTube sert déjà de l'Opus : la piste est gardée telle quelle, sans perte et sans l'alourdir.
+            // Le débit ne sert qu'aux rares vidéos qui n'en ont pas.
+            .args(["--extract-audio", "--audio-format", "opus", "--audio-quality", "160K"])
             .args(["--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"])
             .args(["--replace-in-metadata", "title", TITLE_NOISE, "", "--parse-metadata", SPLIT_TITLE])
             .args(["--no-simulate", "--progress", "--newline"])
@@ -332,7 +338,7 @@ fn published_hash<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     sums.lines().find_map(|line| line.split_once("  ").filter(|(_, file)| *file == name).map(|(hash, _)| hash))
 }
 
-fn command(program: impl AsRef<OsStr>) -> Command {
+pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null());
     // Sans cela, une fenêtre noire s'ouvre à chaque lancement.

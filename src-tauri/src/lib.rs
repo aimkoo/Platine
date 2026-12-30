@@ -1,10 +1,11 @@
 mod library;
 mod measure;
+mod opus;
 mod youtube;
 
 use std::path::PathBuf;
 
-use library::{Import, Library, Measured, Playlist, Tags, Track, find_mp3};
+use library::{Import, Library, Lightened, Measured, Playlist, Tags, Track, find_mp3};
 use serde::Serialize;
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -62,8 +63,22 @@ fn record_play(library: State<Library>, id: i64) -> CommandResult<()> {
 }
 
 #[tauri::command(async)]
-fn measure_next(library: State<Library>, first: Option<i64>) -> CommandResult<Option<Measured>> {
-    library.measure_next(first).map_err(|e| e.to_string())
+fn measure_next(
+    library: State<Library>,
+    youtube: State<Youtube>,
+    first: Option<i64>,
+) -> CommandResult<Option<Measured>> {
+    library.measure_next(first, &youtube.ffmpeg()).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn lighten_next(
+    library: State<Library>,
+    youtube: State<Youtube>,
+    after: i64,
+    playing: Option<i64>,
+) -> CommandResult<Option<Lightened>> {
+    library.lighten_next(after, playing, &youtube.ffmpeg()).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -172,6 +187,7 @@ pub fn run() {
             set_liked,
             record_play,
             measure_next,
+            lighten_next,
             list_playlists,
             save_playlist,
             delete_playlist,

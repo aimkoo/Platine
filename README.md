@@ -19,13 +19,14 @@ Prérequis : Rust 1.94+, Node 24, Visual Studio avec les outils C++.
 
 - **Playlists** : clic droit sur un titre, ou son bouton « … ». Dans une playlist, la poignée d'un titre le déplace à la souris ou avec les flèches du clavier.
 - **Historique** : un titre y entre après 30 secondes d'écoute, ou la moitié s'il est court.
-- **Tags** : les corrections vont dans la base et dans la copie du MP3. Le fichier d'origine n'est jamais modifié.
+- **Tags** : les corrections vont dans la base et dans la copie du fichier. Le fichier d'origine n'est jamais modifié.
 - **Fermer la fenêtre** pendant la lecture la cache près de l'horloge, et la musique continue. Sans lecture, l'app se ferme. Pour quitter dans tous les cas : clic droit sur l'icône, *Quitter*.
 - **Touches média** du clavier : lecture, pause, suivant et précédent, même fenêtre cachée.
 - **Recherche** : `Ctrl+F`, puis un titre, un artiste ou un album. Quatre commandes : `/hasard`, `/jamais`, `/souvent`, `/oubliés`.
 - **Mix sans fin** (page *Accueil*) : une file qui se remplit seule, en favorisant les favoris, les titres souvent écoutés et ceux oubliés depuis longtemps.
 - **Animations** : pochettes aspirées en spirale puis reformées par une explosion, onde de points au changement de page, cœur qui bat, vidéo téléchargée qui file dans la bibliothèque. En plein écran, une nappe de points, des étoiles et des anneaux suivent les basses. La carte graphique les dessine à part : l'app reste fluide pendant ce temps. Elles s'arrêtent si les effets d'animation de Windows sont désactivés (*Paramètres > Accessibilité > Effets visuels*).
 - **Réglages** : fondu enchaîné jusqu'à 12 s, volume égal d'un titre à l'autre (−14 LUFS), égaliseur à dix bandes, minuterie.
+- **Alléger les MP3** (page *Réglages*, coupé au départ) : convertit en Opus 160 kbit/s les MP3 de plus de 220 kbit/s, un par un, en arrière-plan. Un MP3 à 320 kbit/s perd la moitié de son poids. Le bruit ajouté reste au niveau d'un MP3 VBR V2. La copie de Platine est remplacée pour de bon, le fichier d'origine n'est jamais touché. Un MP3 plus léger ou abîmé reste tel quel.
 
 Le volume et la forme d'onde de chaque titre sont mesurés une seule fois, en arrière-plan, après l'import.
 
@@ -36,7 +37,7 @@ Page *YouTube*, un seul champ :
 - un titre ou un artiste affiche 24 vidéos avec miniature, durée, chaîne et nombre de vues. Un clic sur une miniature la télécharge, un autre annule. Une fois dans la bibliothèque, elle se lit au clic. Les directs sont écartés ;
 - le lien d'une vidéo ou d'une playlist la télécharge.
 
-La recherche passe par yt-dlp, sans compte ni clé YouTube, et prend environ 3 secondes. L'audio devient un MP3 (environ 190 kbit/s) avec pochette, titre et artiste, puis rejoint la bibliothèque. Une vidéo déjà importée n'est pas retéléchargée.
+La recherche passe par yt-dlp, sans compte ni clé YouTube, et prend environ 3 secondes. La piste Opus de YouTube (environ 130 kbit/s) est gardée telle quelle, sans nouvelle compression, avec pochette, titre et artiste. Une vidéo déjà importée n'est pas retéléchargée.
 
 **YouTube interdit le téléchargement sans autorisation.** À réserver à ses propres vidéos, aux contenus libres ou à ceux dont on a l'accord.
 
@@ -70,8 +71,9 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 ## Où est quoi
 
 - `src-tauri/src/library.rs` : base, import, recherche, suppression. Sans lien avec Tauri.
-- `src-tauri/src/youtube.rs` : outils, téléchargement et conversion YouTube. PC seulement.
-- `src-tauri/src/measure.rs` : volume perçu, crête et forme d'onde d'un MP3.
+- `src-tauri/src/youtube.rs` : outils, recherche et téléchargement YouTube. PC seulement.
+- `src-tauri/src/opus.rs` : conversion et lecture de l'Opus par ffmpeg. PC seulement.
+- `src-tauri/src/measure.rs` : volume perçu, crête et forme d'onde d'un titre.
 - `src-tauri/src/lib.rs` : les commandes que l'interface peut appeler.
 - `src-tauri/src/schema.sql` et `schema-0.4.sql` : schéma de la base. Une fois publiés, ils ne changent plus : ajouter une étape à `MIGRATIONS`, dans `library.rs`.
 - `src-tauri/installateur.nsh` : remplace ou désinstalle Platine même si Windows garde `platine.exe` verrouillé après un blocage.

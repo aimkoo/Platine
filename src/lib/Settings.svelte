@@ -1,12 +1,24 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { library, plural } from "./library.svelte.ts";
   import { player } from "./player.svelte.ts";
   import { BANDS, PRESETS, TARGET } from "./sound.ts";
   import { updater } from "./update.svelte.ts";
+  import { youtube } from "./youtube.svelte.ts";
 
   const RANGE = 12;
   const percent = (gain: number) => ((gain + RANGE) / (2 * RANGE)) * 100;
   const hertz = (band: number) => (band < 1000 ? `${band}` : `${band / 1000}k`);
+  const size = (bytes: number) => (bytes < 1e9 ? `${Math.round(bytes / 1e6)} Mo` : `${(bytes / 1e9).toFixed(1).replace(".", ",")} Go`);
+
+  onMount(() => void youtube.load());
+
+  async function lighten(box: HTMLInputElement) {
+    if (box.checked && !youtube.ready) await youtube.install();
+    library.setLight(box.checked && !!youtube.ready);
+    box.checked = library.light;
+  }
+
   const signed = (gain: number) => (gain > 0 ? `+${gain}` : `${gain}`.replace("-", "−"));
 </script>
 
@@ -27,6 +39,19 @@
       {#if library.unmeasured}<br />Mesure en cours, reste {plural(library.unmeasured, "titre")}.{/if}</p>
   </div>
   <div class="control"><input type="checkbox" role="switch" checked={player.normalize} onchange={(e) => player.setNormalize(e.currentTarget.checked)} aria-labelledby="normalize" /></div>
+</section>
+
+<section class="line">
+  <div>
+    <h2 id="light">Alléger les MP3</h2>
+    <p>Convertit tes MP3 lourds en Opus : deux fois moins de place, pour une différence presque impossible à entendre.
+      Seules les copies de Platine changent, et pour de bon : garde tes fichiers d'origine.
+      {#if youtube.installing}<br />Installation de l'outil de conversion, {size(youtube.installing.done)} sur {size(youtube.installing.total)}.
+      {:else if youtube.ready === false}<br />Platine télécharge d'abord 145 Mo d'outils libres depuis GitHub, les mêmes que pour YouTube.
+      {:else if library.lightening}<br />Conversion en cours, {plural(library.lightened, "titre")} converti{library.lightened > 1 ? "s" : ""}.{/if}
+      {#if library.saved}<br />{size(library.saved)} gagnés.{/if}</p>
+  </div>
+  <div class="control"><input type="checkbox" role="switch" checked={library.light} disabled={!!youtube.installing} onchange={(e) => lighten(e.currentTarget)} aria-labelledby="light" /></div>
 </section>
 
 <section>

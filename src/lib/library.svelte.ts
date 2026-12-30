@@ -28,6 +28,13 @@ export interface Track extends Sound {
   cover: string | null;
 }
 
+/** MP3 remplacé par un fichier Opus. `saved` : octets gagnés. */
+interface Lightened {
+  id: number;
+  path: string;
+  saved: number;
+}
+
 export interface Playlist {
   id: number;
   name: string;
@@ -123,6 +130,14 @@ class Library {
   wanted: number | null = null;
   unmeasured = $derived(Math.max(0, this.tracks.filter((t) => t.wave === null).length - this.#measured.size));
 
+  /** Convertir en Opus les MP3 lourds de la bibliothèque. */
+  light = $state(localStorage.light === "true");
+  /** Titres convertis depuis que l'app est ouverte. */
+  lightened = $state(0);
+  /** Octets gagnés depuis toujours. */
+  saved = $state(Number(localStorage.saved ?? 0));
+  lightening = $state(false);
+
   async load() {
     this.#measured.clear();
     try {
@@ -135,6 +150,13 @@ class Library {
     }
     this.loaded = true;
     this.#measure();
+    this.#lighten();
+  }
+
+  setLight(on: boolean) {
+    this.light = on;
+    localStorage.light = on;
+    this.#lighten();
   }
 
   soundOf(track: Track): Sound {
@@ -152,6 +174,29 @@ class Library {
       console.warn("Mesure du volume :", e);
     } finally {
       this.#measuring = false;
+    }
+  }
+
+  /** Convertit en arrière-plan, un titre à la fois. Un import en cours de route est vu aussi : ses numéros sont plus grands. */
+  async #lighten() {
+    if (this.lightening || !this.light) return;
+    this.lightening = true;
+    try {
+      let after = 0;
+      let done: Lightened | null;
+      while (this.light && (done = await invoke<Lightened | null>("lighten_next", { after, playing: this.wanted }))) {
+        after = done.id;
+        // Changé sur place : recalculer albums et artistes à chaque titre ferait sauter des images.
+        const track = this.byId.get(done.id);
+        if (track) track.path = done.path;
+        this.lightened++;
+        this.saved += done.saved;
+        localStorage.saved = this.saved;
+      }
+    } catch (e) {
+      notify(`Conversion interrompue : ${e}`);
+    } finally {
+      this.lightening = false;
     }
   }
 
