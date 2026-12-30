@@ -179,11 +179,11 @@ impl Youtube {
         yt_dlp
     }
 
-    /// Vidéos d'une recherche ou d'une playlist, sans ouvrir la page de chacune.
-    fn list(&self, target: &str) -> Result<Vec<Video>> {
+    /// Au plus `limit` vidéos d'une recherche ou d'une playlist, sans ouvrir la page de chacune.
+    fn list(&self, target: &str, limit: u32) -> Result<Vec<Video>> {
         let _busy = self.yt_dlp.read();
         let mut yt_dlp = self.yt_dlp();
-        yt_dlp.args(["--flat-playlist", "--playlist-end", &(SEARCH_SIZE + 1).to_string()]).args([
+        yt_dlp.args(["--flat-playlist", "--playlist-end", &limit.to_string()]).args([
             "--print",
             "%(.{id,title,duration,channel,view_count})j",
             "--",
@@ -197,18 +197,16 @@ impl Youtube {
         ideas_in(&run(curl(url.as_str()).args(["--max-time", "4"]))?)
     }
 
-    /// Musiques du même style : le « mix » que YouTube tire d'une vidéo. Vide s'il n'en a pas, hors musique surtout.
-    pub fn similar(&self, id: &str) -> Result<Vec<Video>> {
+    /// Musiques du même style : la vidéo, puis le « mix » que YouTube en tire. Seule s'il n'en a pas, hors musique surtout.
+    pub fn similar(&self, id: &str, limit: u32) -> Result<Vec<Video>> {
         if id.len() != 11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
             return Err("identifiant de vidéo invalide".into());
         }
-        let mut videos = self.list(&format!("https://www.youtube.com/watch?v={id}&list=RDAMVM{id}"))?;
-        videos.retain(|video| video.id != id);
-        Ok(videos)
+        self.list(&format!("https://www.youtube.com/watch?v={id}&list=RDAMVM{id}"), limit.min(100))
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Video>> {
-        let search = || self.list(&format!("ytsearch{SEARCH_SIZE}:{query}"));
+        let search = || self.list(&format!("ytsearch{SEARCH_SIZE}:{query}"), SEARCH_SIZE);
         // Un yt-dlp trop vieux ne comprend plus YouTube : une mise à jour, puis un second essai.
         search().or_else(|first| {
             let updated = self.lock_job().and_then(|_job| self.prepare(&|_| ()));
@@ -465,7 +463,7 @@ mod tests {
         assert!(ideas_in("<html>").is_err() && ideas_in("{}").is_err() && ideas_in("[]").is_err());
         let youtube = Youtube::new(PathBuf::from("absent"));
         for id in ["", "court", "SkVqJ1SGeL0&list=PL1", "--exec=calc", "éééééa"] {
-            assert_eq!(youtube.similar(id).unwrap_err().to_string(), "identifiant de vidéo invalide", "{id}");
+            assert_eq!(youtube.similar(id, 25).unwrap_err().to_string(), "identifiant de vidéo invalide", "{id}");
         }
     }
 

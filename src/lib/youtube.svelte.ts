@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { library, plural } from "./library.svelte.ts";
 import { notify } from "./toast.svelte.ts";
+import { onePerArtist } from "./varied.ts";
 
 type YoutubeEvent =
   | { type: "tools"; done: number; total: number }
@@ -34,6 +35,10 @@ export interface Job {
 
 export const linkTo = (video: Video) => `https://www.youtube.com/watch?v=${video.id}`;
 export const isLink = (text: string) => /^(https?:\/\/|([a-z]+\.)?youtu(\.be|be\.com)\/)/i.test(text.trim());
+
+/** Musiques proches : on en cherche d'autres sous `ENOUGH`, on en montre `MOST`. */
+const ENOUGH = 24;
+const MOST = 48;
 
 class Youtube {
   /** Texte du champ, gardé d'une visite à l'autre comme les résultats. */
@@ -93,17 +98,33 @@ class Youtube {
     this.#propose(recent.map((t) => ({ id: t.youtubeId!, title: `Parce que tu as ${t.lastPlayedAt ? "écouté" : "ajouté"} « ${t.title} »` })));
   }
 
-  /** YouTube n'a pas de musiques proches pour toutes les vidéos : trois essais, dans l'ordre. */
+  /** Un titre par artiste. YouTube n'a pas de musiques proches pour toutes les vidéos : trois essais, dans l'ordre. */
   async #propose(seeds: { id: string; title: string }[]) {
+    const mix = (id: string, limit: number) => invoke<Video[]>("youtube_similar", { id, limit }).catch(() => []);
     for (const { id, title } of seeds.slice(0, 3)) {
       this.similar = { id, title, videos: null };
-      const videos = await invoke<Video[]>("youtube_similar", { id }).catch(() => []);
+      // Un mix répète beaucoup le même artiste : il en faut une longue liste. La courte arrive deux fois plus vite.
+      const long = mix(id, 100);
+      let songs = await mix(id, 25);
+      if (!songs.length) songs = await long;
       if (this.similar?.id !== id) return;
       // Ni doublon, ni titre déjà là. Trié une seule fois : une vidéo téléchargée ensuite garde sa place.
-      const known = new Set([...library.tracks.map((t) => t.youtubeId), ...(this.found?.videos ?? []).map((v) => v.id)]);
-      const fresh = videos.filter((v) => !known.has(v.id) && known.add(v.id));
-      this.similar = { id, title, videos: fresh };
-      if (fresh.length) return;
+      const known = new Set([id, ...library.tracks.map((t) => t.youtubeId), ...(this.found?.videos ?? []).map((v) => v.id)]);
+      const pick = onePerArtist(songs.find((song) => song.id === id), known);
+      const videos = pick(songs);
+      if (videos.length) this.similar = { id, title, videos: [...videos] };
+
+      videos.push(...pick(await long));
+      if (this.similar?.id !== id) return;
+      if (videos.length && videos.length < ENOUGH) {
+        // Trop peu d'artistes, même ainsi : on rebondit sur quatre voisins.
+        this.similar = { id, title, videos: [...videos] };
+        const more = await Promise.all(videos.slice(0, 4).map((video) => mix(video.id, 50)));
+        if (this.similar?.id !== id) return;
+        videos.push(...more.flatMap(pick));
+      }
+      this.similar = { id, title, videos: videos.slice(0, MOST) };
+      if (videos.length) return;
     }
   }
 

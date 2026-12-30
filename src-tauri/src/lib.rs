@@ -137,8 +137,8 @@ fn youtube_suggest(query: String) -> CommandResult<Vec<String>> {
 }
 
 #[tauri::command(async)]
-fn youtube_similar(youtube: State<Youtube>, id: String) -> CommandResult<Vec<youtube::Video>> {
-    youtube.similar(&id).map_err(|e| e.to_string())
+fn youtube_similar(youtube: State<Youtube>, id: String, limit: u32) -> CommandResult<Vec<youtube::Video>> {
+    youtube.similar(&id, limit).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

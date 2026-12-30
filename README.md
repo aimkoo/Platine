@@ -40,7 +40,7 @@ Page *YouTube*, un seul champ :
 Deux sortes de suggestions :
 
 - **pendant la saisie**, les idées de la barre de recherche de YouTube. Flèches pour choisir, Entrée pour chercher. Elles apparaissent aussi sous la page *Recherche*. Le texte tapé part donc chez Google au fur et à mesure, une fois les outils YouTube installés ;
-- **sous les résultats**, « Dans le même style » : le mix que YouTube tire de la première vidéo, ou d'une des deux suivantes si elle n'en a pas. Avant toute recherche, il part des derniers titres écoutés qui viennent de YouTube.
+- **sous les résultats**, « Dans le même style » : le mix que YouTube tire de la première vidéo, ou d'une des deux suivantes si elle n'en a pas. Un seul titre par artiste, et aucun de l'artiste cherché : ses titres sont déjà dans les résultats. Avant toute recherche, il part des derniers titres écoutés qui viennent de YouTube.
 
 La recherche passe par yt-dlp, sans compte ni clé YouTube, et prend environ 3 secondes. La piste Opus de YouTube (environ 130 kbit/s) est gardée telle quelle, sans nouvelle compression, avec pochette, titre et artiste. Une vidéo déjà importée n'est pas retéléchargée.
 
