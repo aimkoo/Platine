@@ -297,8 +297,8 @@ class Library {
   }
 }
 
-export const artistKey = (t: Track) => t.albumArtist.toLocaleLowerCase("fr");
-export const albumKey = (t: Track) => `${artistKey(t)}|${t.album.toLocaleLowerCase("fr")}`;
+export const artistKey = (t: Pick<Track, "albumArtist">) => t.albumArtist.toLocaleLowerCase("fr");
+export const albumKey = (t: Pick<Track, "album" | "albumArtist">) => `${artistKey(t)}|${t.album.toLocaleLowerCase("fr")}`;
 
 export function formatTime(seconds: number): string {
   const s = Math.floor(seconds || 0);

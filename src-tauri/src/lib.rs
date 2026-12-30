@@ -142,13 +142,24 @@ fn youtube_similar(youtube: State<Youtube>, id: String, limit: u32) -> CommandRe
 }
 
 #[tauri::command(async)]
+fn youtube_albums(query: String) -> CommandResult<Vec<youtube::Album>> {
+    Youtube::albums(&query).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn youtube_album(youtube: State<Youtube>, id: String) -> CommandResult<Vec<youtube::Video>> {
+    youtube.album(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 fn youtube_import(
     library: State<Library>,
     youtube: State<Youtube>,
     url: String,
+    album: Option<youtube::AlbumTags>,
     events: Channel<youtube::Event>,
 ) -> CommandResult<youtube::Report> {
-    youtube.import(&library, &url, |event| drop(events.send(event))).map_err(|e| e.to_string())
+    youtube.import(&library, &url, album, |event| drop(events.send(event))).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -207,6 +218,8 @@ pub fn run() {
             youtube_search,
             youtube_suggest,
             youtube_similar,
+            youtube_albums,
+            youtube_album,
             youtube_import,
             youtube_cancel
         ])

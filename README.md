@@ -37,6 +37,8 @@ Page *YouTube*, un seul champ :
 - un titre ou un artiste affiche 24 vidéos avec miniature, durée, chaîne et nombre de vues. Un clic sur une miniature la télécharge, un autre annule. Une fois dans la bibliothèque, elle se lit au clic. Les directs sont écartés ;
 - le lien d'une vidéo ou d'une playlist la télécharge.
 
+L'onglet *Albums* cherche les albums officiels de YouTube Music : pochette, artiste et année. Un clic sur la pochette ouvre la liste des titres, à télécharger un par un ou d'un coup. Les titres arrivent dans *Bibliothèque > Albums* sous un même album, numérotés, avec la pochette de l'album. Un titre déjà téléchargé par ailleurs n'est pas repris.
+
 Deux sortes de suggestions :
 
 - **pendant la saisie**, les idées de la barre de recherche de YouTube. Flèches pour choisir, Entrée pour chercher. Elles apparaissent aussi sous la page *Recherche*. Le texte tapé part donc chez Google au fur et à mesure, une fois les outils YouTube installés ;

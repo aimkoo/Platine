@@ -23,6 +23,19 @@ export interface Video {
   duration: number;
   channel: string | null;
   view_count: number | null;
+  /** Place dans l'album, à partir de 1. */
+  playlist_index: number | null;
+}
+
+/** Album officiel. `id` est celui de la playlist de ses titres. */
+export interface Album {
+  id: string;
+  title: string;
+  artist: string;
+  /** « Album », « EP » ou « Single ». */
+  kind: string;
+  year: string;
+  cover: string;
 }
 
 export interface Job {
@@ -31,8 +44,14 @@ export interface Job {
   state: "waiting" | "running" | "done" | "failed";
   detail: string;
   percent: number;
+  /** Album que rejoignent les titres téléchargés. `trackNo` : pour un titre seul. */
+  album?: Album & { trackNo?: number | null };
+  /** Titre en cours, à partir de 1, dans un album ou une playlist. */
+  index?: number;
 }
 
+export const isBusy = (job: Job) => job.state === "waiting" || job.state === "running";
+export const albumLink = (id: string) => `https://www.youtube.com/playlist?list=${id}`;
 export const linkTo = (video: Video) => `https://www.youtube.com/watch?v=${video.id}`;
 export const isLink = (text: string) => /^(https?:\/\/|([a-z]+\.)?youtu(\.be|be\.com)\/)/i.test(text.trim());
 
@@ -45,6 +64,12 @@ class Youtube {
   query = $state("");
   searching = $state("");
   found = $state.raw<{ query: string; videos: Video[] } | null>(null);
+  /** Dernière recherche lancée, de titres ou d'albums : l'autre onglet la reprend. */
+  asked = "";
+  seeking = $state("");
+  albums = $state.raw<{ query: string; list: Album[] } | null>(null);
+  /** Album ouvert. `tracks` est `null` tant que la liste n'a pas répondu. */
+  album = $state.raw<{ info: Album; tracks: Video[] | null } | null>(null);
   /** Suites possibles du texte tapé. */
   ideas = $state.raw<string[]>([]);
   #typed = "";
@@ -128,8 +153,31 @@ class Youtube {
     }
   }
 
+  async searchAlbums(query: string) {
+    this.query = this.asked = this.seeking = query;
+    this.#typed = "";
+    this.ideas = [];
+    try {
+      const list = await invoke<Album[]>("youtube_albums", { query });
+      if (this.seeking === query) this.albums = { query, list };
+    } catch (e) {
+      if (this.seeking === query) notify(`Recherche impossible : ${e}`);
+    } finally {
+      if (this.seeking === query) this.seeking = "";
+    }
+  }
+
+  async openAlbum(id: string) {
+    if (this.album?.info.id === id && this.album.tracks?.length) return;
+    const info = this.albums?.list.find((album) => album.id === id) ?? (this.album?.info.id === id ? this.album.info : undefined);
+    if (!info) return;
+    this.album = { info, tracks: null };
+    const tracks = await invoke<Video[]>("youtube_album", { id }).catch(() => []);
+    if (this.album.info.id === id) this.album = { info, tracks };
+  }
+
   async search(query: string) {
-    this.query = this.searching = query;
+    this.query = this.asked = this.searching = query;
     this.#typed = "";
     this.ideas = [];
     this.similar = null;
@@ -145,11 +193,10 @@ class Youtube {
     }
   }
 
-  add(url: string, title = url) {
-    const pending = (j: Job) => j.state === "waiting" || j.state === "running";
-    if (this.jobs.some((j) => j.url === url && pending(j))) return;
+  add(url: string, title = url, album?: Job["album"]) {
+    if (this.jobs.some((j) => j.url === url && isBusy(j))) return;
     this.jobs = this.jobs.filter((j) => j.url !== url);
-    this.jobs.unshift({ url, title, state: "waiting", detail: "En attente", percent: 0 });
+    this.jobs.unshift({ url, title, album, state: "waiting", detail: "En attente", percent: 0 });
     this.#next();
   }
 
@@ -164,24 +211,28 @@ class Youtube {
     if (!job) return;
     job.state = "running";
     job.detail = "Recherche de la vidéo…";
-    let place = "";
+    let [place, count] = ["", 1];
+    // Un album avance d'un bloc : la barre ne repart pas de zéro à chaque titre.
+    const overall = (percent: number) => (((job.index ?? 1) - 1) * 100 + percent) / count;
     const events = new Channel<YoutubeEvent>();
     events.onmessage = (e) => {
       if (job.state !== "running") return;
       if (e.type === "tools") job.detail = "Mise à jour de yt-dlp…";
       else if (e.type === "added") library.load();
       else if (e.type === "title") {
-        place = e.count > 1 ? `${e.index} / ${e.count} · ` : "";
-        job.title = e.title;
+        count = e.count;
+        place = count > 1 ? `${e.index} / ${count} · ` : "";
+        job.index = e.index;
+        if (!job.album) job.title = e.title;
         job.detail = `${place}Téléchargement…`;
-        job.percent = 0;
+        job.percent = overall(0);
       } else {
-        job.percent = e.percent;
+        job.percent = overall(e.percent);
         if (e.percent >= 100) job.detail = `${place}Ajout à la bibliothèque…`;
       }
     };
     try {
-      const { added, failed, cancelled } = await invoke<Report>("youtube_import", { url: job.url, events });
+      const { added, failed, cancelled } = await invoke<Report>("youtube_import", { url: job.url, album: job.album ?? null, events });
       const count = added && `${plural(added, "titre")} ajouté${added > 1 ? "s" : ""}`;
       const problem = failed.length > 1 ? `${failed.length} échecs, dont : ${failed[0]}` : failed[0];
       job.state = failed.length && !added ? "failed" : "done";

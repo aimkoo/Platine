@@ -567,6 +567,27 @@ fn write_tag(bytes: &mut Vec<u8>, tag: &Tag) -> Result<()> {
     Ok(())
 }
 
+/// Range un fichier téléchargé dans son album, avant son import. `cover` remplace l'image du fichier si elle est lisible.
+pub fn tag_album(file: &Path, album: &str, artist: &str, track_no: Option<u32>, cover: Option<&[u8]>) -> Result<()> {
+    let mut bytes = fs::read(file)?;
+    let mut tag = tag_of(&bytes, "opus")?;
+    tag.insert_text(ItemKey::AlbumTitle, album.to_owned());
+    tag.insert_text(ItemKey::AlbumArtist, artist.to_owned());
+    if tag.artist().is_none() {
+        tag.insert_text(ItemKey::TrackArtist, artist.to_owned());
+    }
+    if let Some(number) = track_no {
+        tag.set_track(number);
+    }
+    if let Some(mut picture) = cover.and_then(|mut image| Picture::from_reader(&mut image).ok()) {
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(picture);
+    }
+    write_tag(&mut bytes, &tag)?;
+    Ok(fs::write(file, bytes)?)
+}
+
 pub fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -723,6 +744,27 @@ mod tests {
         assert_eq!(library.playlists().unwrap()[0].track_ids, [id]);
         library.delete_playlist(list).unwrap();
         assert!(library.playlists().unwrap().is_empty());
+        drop(library);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn downloaded_songs_join_their_album() {
+        let (root, library) = workspace("album");
+        let cover: &[u8] = b"\x89PNG\r\n\x1a\nalbum";
+        for number in [2, 1] {
+            let file = root.join(format!("{number}.opus"));
+            fs::copy("tests/ton.opus", &file).unwrap();
+            // Une pochette illisible ne bloque pas l'import.
+            let cover = if number == 1 { cover } else { b"<html>" };
+            tag_album(&file, "Été", "Zoé", Some(number), Some(cover)).unwrap();
+            assert_eq!(library.import(&file, None).unwrap(), Import::Added);
+        }
+        let mut tracks = library.tracks().unwrap();
+        tracks.sort_by_key(|t| t.track_no);
+        assert_eq!(tracks.iter().map(|t| t.track_no).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        assert!(tracks.iter().all(|t| t.album == "Été" && t.album_artist == "Zoé" && !t.artist.is_empty()));
+        assert!(fs::read(tracks[0].cover.as_ref().unwrap()).unwrap() == cover);
         drop(library);
         fs::remove_dir_all(root).unwrap();
     }

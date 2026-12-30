@@ -165,7 +165,7 @@
       {#if !library.loaded}
         <!-- chargement local, quelques millisecondes : rien à afficher -->
       {:else if page === "youtube"}
-        <Youtube />
+        <Youtube param={param ?? ""} />
       {:else if page === "reglages"}
         <Settings />
       {:else if !library.tracks.length}

@@ -5,10 +5,15 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
   import { absorb, shock } from "./fx.ts";
-  import { formatTime, library } from "./library.svelte.ts";
+  import { albumKey, formatTime, library } from "./library.svelte.ts";
   import { coverUrl } from "./pixels.ts";
   import { player } from "./player.svelte.ts";
-  import { isLink, linkTo, youtube, type Job, type Video } from "./youtube.svelte.ts";
+  import { albumLink, isBusy, isLink, linkTo, youtube, type Album, type Job, type Video } from "./youtube.svelte.ts";
+  import YoutubeAlbum from "./YoutubeAlbum.svelte";
+
+  /** Page demandée : vide pour les titres, « albums », ou l'identifiant d'un album. */
+  let { param }: { param: string } = $props();
+  const forAlbums = $derived(param === "albums");
 
   const megabytes = (bytes: number) => Math.round(bytes / 1e6);
   const short = new Intl.NumberFormat("fr", { notation: "compact" });
@@ -22,7 +27,10 @@
   const owned = $derived(new Map(library.tracks.map((track) => [track.youtubeId, track])));
   // Une vidéo affichée montre elle-même sa progression.
   const others = $derived.by(() => {
-    const visible = new Set(youtube.searching ? [] : [...shown, ...(youtube.similar?.videos ?? [])].map(linkTo));
+    const visible = new Set(
+      forAlbums ? (youtube.seeking ? [] : (youtube.albums?.list ?? []).map(({ id }) => albumLink(id)))
+      : youtube.searching ? [] : [...shown, ...(youtube.similar?.videos ?? [])].map(linkTo),
+    );
     return youtube.jobs.filter((job) => !visible.has(job.url));
   });
 
@@ -30,6 +38,33 @@
     await youtube.load();
     youtube.welcome();
   });
+
+  const find = (text: string) => (forAlbums ? youtube.searchAlbums(text) : youtube.search(text));
+
+  // Changer d'onglet reprend la recherche de l'autre.
+  $effect(() => {
+    if (param && !forAlbums) return;
+    untrack(() => {
+      const { asked, albums, seeking, found, searching } = youtube;
+      const done = forAlbums ? [albums?.query, seeking] : [found?.query, searching];
+      if (asked && !done.includes(asked)) find(asked);
+    });
+  });
+
+  /** L'album dans la bibliothèque, même incomplet. */
+  const shelved = $derived(new Map(library.albums.map((group) => [group.key, group])));
+  const mine = ({ title, artist }: Album) => shelved.get(albumKey({ album: title, albumArtist: artist }));
+
+  /** Un album fini file dans la bibliothèque, en pixels. */
+  function stored(cover: HTMLElement, album: Album) {
+    let before = untrack(() => jobs.get(albumLink(album.id))?.state);
+    $effect(() => {
+      const state = jobs.get(albumLink(album.id))?.state;
+      const [group, shelf] = [mine(album), document.querySelector('aside a[href="#/albums"]')];
+      if (before === "running" && state === "done" && group && shelf) absorb(cover, coverUrl(group.cover, group.name), shelf);
+      before = state;
+    });
+  }
 
   // Liste d'idées sous le champ : flèches pour choisir, Entrée pour chercher, Échap pour fermer.
   let open = $state(false);
@@ -62,23 +97,30 @@
     const text = ideas[at] ?? youtube.query.trim();
     if (!text) return;
     open = false;
-    if (!isLink(text)) return youtube.search(text);
+    if (!isLink(text)) return find(text);
     youtube.add(text);
     youtube.query = "";
   }
 </script>
 
+{#if param && !forAlbums}
+  <YoutubeAlbum id={param} />
+{:else}
 {#if youtube.ready}
+  <nav class="choices kinds" aria-label="Que chercher">
+    <a href="#/youtube" aria-current={forAlbums ? undefined : "page"}>Titres</a>
+    <a href="#/youtube/albums" aria-current={forAlbums ? "page" : undefined}>Albums</a>
+  </nav>
   <form class="prompt" {onsubmit} onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) open = false; }}>
     <b aria-hidden="true">&gt;</b>
-    <input type="search" bind:value={youtube.query} placeholder="titre, artiste, ou lien YouTube" aria-label="Chercher sur YouTube, ou coller un lien" autocomplete="off" spellcheck="false" {@attach (input) => input.focus()}
+    <input type="search" bind:value={youtube.query} placeholder={forAlbums ? "album ou artiste" : "titre, artiste, ou lien YouTube"} aria-label="Chercher sur YouTube, ou coller un lien" autocomplete="off" spellcheck="false" {@attach (input) => input.focus()}
       role="combobox" aria-expanded={ideas.length > 0} aria-controls="ideas" aria-autocomplete="list" aria-activedescendant={at < 0 ? undefined : `idea-${at}`}
       oninput={() => { open = true; at = -1; youtube.suggest(youtube.query); }} {onkeydown} />
     <button class="go" disabled={!youtube.query.trim()}>{isLink(youtube.query) ? "Télécharger" : "Chercher"}</button>
     <div class="ideas" id="ideas" role="listbox" aria-label="Suggestions" hidden={!ideas.length}>
       {#each ideas as idea, i (idea)}
         {const typed = $derived(idea.startsWith(youtube.query.trim().toLowerCase()) ? youtube.query.trim().length : 0)}
-        <button type="button" role="option" id="idea-{i}" aria-selected={i === at} tabindex="-1" onpointerdown={(e) => e.preventDefault()} onclick={() => { open = false; youtube.search(idea); }}>
+        <button type="button" role="option" id="idea-{i}" aria-selected={i === at} tabindex="-1" onpointerdown={(e) => e.preventDefault()} onclick={() => { open = false; find(idea); }}>
           <Search size={16} /><span class="clip"><span class="muted">{idea.slice(0, typed)}</span><b>{idea.slice(typed)}</b></span>
         </button>
       {/each}
@@ -124,7 +166,7 @@
   <ul class="grid">
     {#each list as video, i (video.id)}
       {const job = $derived(jobs.get(linkTo(video)))}
-      {const busy = $derived(job?.state === "waiting" || job?.state === "running")}
+      {const busy = $derived(!!job && isBusy(job))}
       {const track = $derived(owned.get(video.id))}
       {const act = (event: MouseEvent) => {
         if (busy) youtube.cancel(job!);
@@ -162,6 +204,50 @@
   </ul>
 {/snippet}
 
+{#if forAlbums}
+<section aria-live="polite" aria-busy={!!youtube.seeking}>
+  {#if youtube.seeking}
+    <h2>Recherche d'albums pour « {youtube.seeking} »…</h2>
+    <div class="grid albums" aria-hidden="true">
+      {#each { length: 10 }, i}<div class="waiting" style:animation-delay="{i * 90}ms"><img src={coverUrl(null, youtube.seeking + i)} alt="" /></div>{/each}
+    </div>
+  {:else if youtube.albums}
+    {const { query, list } = $derived(youtube.albums)}
+    <h2>{list.length ? `Albums pour « ${query} »` : `Aucun album sur YouTube pour « ${query} »`}</h2>
+    <ul class="grid albums">
+      {#each list as album, i (album.id)}
+        {const job = $derived(jobs.get(albumLink(album.id)))}
+        {const busy = $derived(!!job && isBusy(job))}
+        {const group = $derived(mine(album))}
+        {const label = $derived(`${busy ? "Annuler" : group ? "Lire" : "Télécharger"} : ${album.title}`)}
+        <li class="fresh" style:transition-delay="{i * 20}ms">
+          <a href="#/youtube/{album.id}" title={album.title}>
+            <img class="cover" src={album.cover} alt="" loading="lazy" draggable="false" {@attach (node) => stored(node, album)} />
+            <b class="title">{album.title}</b>
+          </a>
+          <div class="about">
+            <div>
+              <small class="muted clip">{[album.artist, album.year].filter(Boolean).join(", ")}</small>
+              {#if job && busy}<small class="mine clip">{progress(job)}</small>
+              {:else if job?.state === "failed"}<small class="failed">{job.detail}</small>
+              {:else if group}<small class="mine">Dans ta bibliothèque</small>
+              {:else if album.kind !== "Album"}<small class="muted">{album.kind}</small>{/if}
+            </div>
+            <button
+              class="icon" title={label} aria-label={label}
+              onclick={(e) => {
+                if (job && busy) youtube.cancel(job);
+                else if (group) player.play(group.tracks, 0);
+                else { shock(e.currentTarget); youtube.add(albumLink(album.id), album.title, album); }
+              }}
+            >{#if busy}<X size={20} />{:else if group}<Play size={20} fill="currentColor" />{:else}<Download size={20} />{/if}</button>
+          </div>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+{:else}
 <section aria-live="polite" aria-busy={!!youtube.searching}>
   {#if youtube.searching}
     <h2>Recherche de « {youtube.searching} »…</h2>
@@ -182,8 +268,17 @@
     </section>
   {/if}
 {/if}
+{/if}
+{/if}
 
 <style>
+  .kinds { gap: 0 24px; margin-top: -10px; padding-bottom: 12px; font-size: 16px; font-weight: 700; }
+  .grid.albums { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
+  .albums .cover, .albums .waiting img { aspect-ratio: 1; }
+  .albums a { display: block; }
+  .albums .title { padding-top: 8px; }
+  .albums .about { padding-top: 3px; }
+  .albums .about .icon { margin-top: -13px; }
   form { position: relative; }
   .ideas {
     position: absolute; inset: calc(100% + 6px) -1px auto; z-index: 2; padding: 6px; border: 1px solid var(--edge); border-radius: 12px;

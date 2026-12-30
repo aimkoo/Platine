@@ -2,9 +2,10 @@
 //! PC seulement : iOS interdit de lancer un programme externe.
 
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, MutexGuard, RwLock},
@@ -13,9 +14,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::Url;
 
-use crate::library::{Import, Library, Result, hex_sha256, remove_if_present};
+use crate::library::{Import, Library, Result, hex_sha256, remove_if_present, tag_album};
 
 /// YouTube change souvent : toujours la dernière version de yt-dlp, comparée par empreinte.
 const YT_DLP: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
@@ -37,6 +39,14 @@ const TOTAL_BYTES: u64 = 145_200_000;
 
 /// Suite probable d'un texte, comme dans la barre de recherche de YouTube. Sans compte ni clé.
 const SUGGEST: &str = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=fr&oe=utf-8";
+
+/// Recherche de YouTube Music, réduite aux albums par `ALBUMS_ONLY`. yt-dlp la lit aussi, mais sans titre ni pochette.
+const MUSIC: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+const ALBUMS_ONLY: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA==";
+/// Début de l'identifiant d'une playlist faite par YouTube pour un album officiel.
+const ALBUM_ID: &str = "OLAK5uy_";
+/// Les plus longs coffrets dépassent 200 titres.
+const ALBUM_SIZE: u32 = 300;
 
 /// Une grille de deux, trois, quatre ou six colonnes reste pleine.
 const SEARCH_SIZE: u32 = 24;
@@ -84,6 +94,32 @@ pub struct Video {
     duration: f64,
     channel: Option<String>,
     view_count: Option<u64>,
+    /// Place dans l'album ou la playlist, à partir de 1.
+    playlist_index: Option<u32>,
+}
+
+/// Album officiel, trouvé par une recherche. `id` est celui de la playlist de ses titres.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Album {
+    id: String,
+    title: String,
+    artist: String,
+    /// « Album », « EP » ou « Single ».
+    kind: String,
+    /// Vide si YouTube ne la donne pas.
+    year: String,
+    cover: String,
+}
+
+/// Album que rejoignent les titres d'un import.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumTags {
+    title: String,
+    artist: String,
+    cover: String,
+    /// Pour un titre téléchargé seul. Sinon, sa place dans la playlist.
+    track_no: Option<u32>,
 }
 
 #[derive(Default)]
@@ -185,7 +221,7 @@ impl Youtube {
         let mut yt_dlp = self.yt_dlp();
         yt_dlp.args(["--flat-playlist", "--playlist-end", &limit.to_string()]).args([
             "--print",
-            "%(.{id,title,duration,channel,view_count})j",
+            "%(.{id,title,duration,channel,view_count,playlist_index})j",
             "--",
             target,
         ]);
@@ -217,8 +253,41 @@ impl Youtube {
         })
     }
 
+    pub fn albums(query: &str) -> Result<Vec<Album>> {
+        let body = serde_json::json!({
+            "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "fr" } },
+            "query": query,
+            "params": ALBUMS_ONLY,
+        });
+        // Par l'entrée standard : en argument, curl perdrait les accents.
+        let mut curl = curl(MUSIC);
+        curl.args(["--max-time", "15", "--header", "Content-Type: application/json", "--data-binary", "@-"]);
+        let mut child = curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().expect("entrée demandée").write_all(body.to_string().as_bytes())?;
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+        }
+        Ok(albums_in(&serde_json::from_slice(&output.stdout)?))
+    }
+
+    /// Titres d'un album, dans l'ordre.
+    pub fn album(&self, id: &str) -> Result<Vec<Video>> {
+        if !is_album(id) {
+            return Err("identifiant d'album invalide".into());
+        }
+        self.list(&format!("https://www.youtube.com/playlist?list={id}"), ALBUM_SIZE)
+    }
+
     /// Un échec sur un titre n'arrête pas une playlist : il est signalé dans le rapport.
-    pub fn import(&self, library: &Library, url: &str, on_event: impl Fn(Event)) -> Result<Report> {
+    /// Avec `album`, les titres en prennent le nom, l'artiste, la pochette et leur numéro.
+    pub fn import(
+        &self,
+        library: &Library,
+        url: &str,
+        album: Option<AlbumTags>,
+        on_event: impl Fn(Event),
+    ) -> Result<Report> {
         let url = video_url(url)?;
         let _job = self.lock_job()?;
         *self.running() = Running::default();
@@ -250,7 +319,7 @@ impl Youtube {
             .args(["--no-simulate", "--progress", "--newline"])
             .args(["--print", "before_dl:%(.{title,playlist_index,n_entries})j"])
             .args(["--progress-template", "download:{\"percent\":%(progress._percent)s}"])
-            .args(["--print", "after_move:%(.{id,filepath})j"])
+            .args(["--print", "after_move:%(.{id,filepath,playlist_index})j"])
             .args(["--", url.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -273,6 +342,8 @@ impl Youtube {
             errors_in(&String::from_utf8_lossy(&bytes))
         });
 
+        // Sans la pochette de l'album, chaque titre garde la miniature de sa vidéo.
+        let cover = album.as_ref().and_then(|album| picture(&album.cover));
         let mut report = Report::default();
         for line in BufReader::new(child.stdout.take().expect("sortie demandée")).lines() {
             let Ok(line) = line else { break };
@@ -283,7 +354,11 @@ impl Youtube {
             } else if let Some(percent) = line.percent {
                 on_event(Event::Percent { percent });
             } else if let Some(file) = line.filepath {
-                match library.import(&file, line.id.as_deref()) {
+                let tagged = album.as_ref().map_or(Ok(()), |album| {
+                    let number = album.track_no.or(line.playlist_index);
+                    tag_album(&file, &album.title, &album.artist, number, cover.as_deref())
+                });
+                match tagged.and_then(|()| library.import(&file, line.id.as_deref())) {
                     Ok(Import::Added) => {
                         report.added += 1;
                         on_event(Event::Added);
@@ -340,13 +415,82 @@ fn video_url(input: &str) -> Result<Url> {
     }
 }
 
+fn is_album(id: &str) -> bool {
+    id.starts_with(ALBUM_ID) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// Toutes les valeurs rangées sous `key`, à n'importe quelle profondeur : YouTube déplace souvent ses blocs.
+fn find_all<'a>(value: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, inner) in fields {
+                if name == key {
+                    found.push(inner);
+                }
+                find_all(inner, key, found);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| find_all(item, key, found)),
+        _ => {}
+    }
+}
+
+/// Un album illisible est sauté. Les singles passent après les albums, sans autre changement d'ordre.
+fn albums_in(answer: &Value) -> Vec<Album> {
+    let all = |value, key| {
+        let mut found = vec![];
+        find_all(value, key, &mut found);
+        found
+    };
+    let mut albums: Vec<Album> = all(answer, "musicResponsiveListItemRenderer")
+        .into_iter()
+        .filter_map(|item| {
+            // Première colonne : le titre. Deuxième : « Album • Artiste • 2001 ».
+            let column = |i: usize| -> Option<String> {
+                let runs = &item["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"];
+                Some(runs.as_array()?.iter().filter_map(|run| run["text"].as_str()).collect())
+            };
+            let details = column(1)?;
+            let mut details: Vec<&str> = details.split(" • ").collect();
+            let year = details.pop_if(|last| last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()));
+            let id = all(item, "playlistId").into_iter().filter_map(Value::as_str).find(|id| is_album(id))?;
+            let pictures = all(item, "thumbnails").into_iter().next()?.as_array()?;
+            Some(Album {
+                id: id.into(),
+                title: column(0)?,
+                kind: details.first()?.to_string(),
+                artist: details[1..].join(", "),
+                year: year.unwrap_or_default().into(),
+                cover: pictures.last()?["url"].as_str()?.into(),
+            })
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    albums.retain(|album| seen.insert(album.id.clone()));
+    albums.sort_by_key(|album| album.kind == "Single");
+    albums
+}
+
+/// Pochette d'un album. L'adresse vient de la page : seul le serveur d'images de YouTube est accepté.
+fn picture(url: &str) -> Option<Vec<u8>> {
+    let url = Url::parse(url).ok()?;
+    if url.scheme() != "https" || !url.host_str()?.ends_with(".googleusercontent.com") {
+        return None;
+    }
+    let output = curl(url.as_str()).args(["--max-time", "20"]).output().ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Sans doublon : la page repère chaque vidéo à son identifiant.
 fn videos_in(lines: &str) -> Vec<Video> {
-    lines.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    let mut seen = HashSet::new();
+    let videos = lines.lines().filter_map(|line| serde_json::from_str::<Video>(line).ok());
+    videos.filter(|video| seen.insert(video.id.clone())).collect()
 }
 
 /// `["texte tapé", ["idée", "autre idée"], …]`
 fn ideas_in(answer: &str) -> Result<Vec<String>> {
-    let answer: Vec<serde_json::Value> = serde_json::from_str(answer)?;
+    let answer: Vec<Value> = serde_json::from_str(answer)?;
     Ok(serde_json::from_value(answer.into_iter().nth(1).ok_or("réponse inattendue")?)?)
 }
 
@@ -451,6 +595,7 @@ mod tests {
         assert_eq!(published_hash(sums, "yt-dlp_x86.exe"), None);
         let videos = videos_in(
             "{\"id\": \"a\", \"title\": \"Été\", \"duration\": 242, \"channel\": \"Zoé\", \"view_count\": 12}\n\
+             {\"id\": \"a\", \"title\": \"Encore\", \"duration\": 1}\n\
              {\"id\": \"direct\", \"title\": \"Radio\", \"channel\": \"Zoé\"}\nWARNING\n",
         );
         assert_eq!((videos.len(), videos[0].title.as_str(), videos[0].duration), (1, "Été", 242.0));
@@ -464,6 +609,50 @@ mod tests {
         let youtube = Youtube::new(PathBuf::from("absent"));
         for id in ["", "court", "SkVqJ1SGeL0&list=PL1", "--exec=calc", "éééééa"] {
             assert_eq!(youtube.similar(id, 25).unwrap_err().to_string(), "identifiant de vidéo invalide", "{id}");
+        }
+    }
+
+    #[test]
+    fn reads_albums() {
+        let item = |title: &str, details: &[&str], list: &str| {
+            let runs = |texts: &[&str]| {
+                let runs: Vec<_> = texts.iter().map(|text| serde_json::json!({ "text": text })).collect();
+                serde_json::json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": runs } } })
+            };
+            serde_json::json!({ "musicResponsiveListItemRenderer": {
+                "flexColumns": [runs(&[title]), runs(details)],
+                "thumbnail": { "thumbnails": [{ "url": "https://a/petite" }, { "url": "https://a/grande" }] },
+                "overlay": { "play": { "playlistId": list } },
+                "menu": [{ "playlistId": format!("RDAMPL{list}") }],
+            } })
+        };
+        let answer = serde_json::json!({ "contents": [{ "deep": [
+            item("Seul", &["Single", " • ", "Zoé", " et ", "Léo", " • ", "2020"], "OLAK5uy_a-1"),
+            item("Été", &["Album", " • ", "Zoé", " • ", "2001"], "OLAK5uy_b_2"),
+            item("Sans année", &["EP", " • ", "Zoé"], "OLAK5uy_c"),
+            item("Été", &["Album", " • ", "Zoé", " • ", "2001"], "OLAK5uy_b_2"),
+            item("Playlist d'un fan", &["Album", " • ", "Zoé", " • ", "2001"], "PL1"),
+            { "musicResponsiveListItemRenderer": { "autre": 1 } },
+        ] }] });
+        let albums = albums_in(&answer);
+        let read: Vec<_> =
+            albums.iter().map(|a| [&a.title, &a.artist, &a.kind, &a.year, &a.id].map(String::as_str)).collect();
+        assert_eq!(
+            read,
+            [
+                ["Été", "Zoé", "Album", "2001", "OLAK5uy_b_2"],
+                ["Sans année", "Zoé", "EP", "", "OLAK5uy_c"],
+                ["Seul", "Zoé et Léo", "Single", "2020", "OLAK5uy_a-1"],
+            ]
+        );
+        assert_eq!(albums[0].cover, "https://a/grande");
+        assert_eq!(albums_in(&serde_json::json!({})), []);
+        for id in ["", "PL1", "OLAK5uy_a&x=1", "OLAK5uy_ é"] {
+            assert!(!is_album(id), "{id}");
+        }
+        for url in ["http://yt3.googleusercontent.com/a", "https://googleusercontent.com.pirate.net/a", "file:///C:/a"]
+        {
+            assert!(picture(url).is_none(), "{url}");
         }
     }
 

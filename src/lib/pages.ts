@@ -54,7 +54,7 @@ export async function changePage(from: string, to: string, update: () => Promise
   if (calm()) return void update();
   // Aller : du lien vers la grande pochette. Retour : l'inverse.
   const link = linkTo(to);
-  const old = link ?? (/^#\/(album|artiste|playlist|lecture)/.test(from) ? hero() : undefined);
+  const old = link ?? (/^#\/(album|artiste|playlist|lecture|youtube\/OLAK)/.test(from) ? hero() : undefined);
   if (!old) {
     await update();
     return rise();
