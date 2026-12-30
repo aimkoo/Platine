@@ -52,6 +52,7 @@ class Player {
   #bass = new Uint8Array(6);
   #usual = 0;
   #pulse = 0;
+  #heard = 0;
 
   constructor() {
     [...this.#filters, this.#master, this.#context.destination].reduce<AudioNode>((from, to) => from.connect(to), this.#head);
@@ -146,6 +147,13 @@ class Player {
     this.queue = EMPTY;
     this.#refill();
     this.#load();
+  }
+
+  /** Le titre d'avant ou d'après dans la file. */
+  neighbour(by: 1 | -1): { index: number; track: Track } | undefined {
+    const index = step(this.queue, by, this.repeat);
+    const track = index === null || index === this.queue.index ? undefined : library.byId.get(this.queue.entries[index].id);
+    return track && { index: index!, track };
   }
 
   jump(index: number, fade = 0) {
@@ -276,8 +284,11 @@ class Player {
   beat(): number {
     this.#analyser.getByteFrequencyData(this.#bass);
     const bass = this.#bass.reduce((sum, value) => sum + value, 0) / (this.#bass.length * 255);
-    this.#usual += (bass - this.#usual) * 0.03;
-    this.#pulse = Math.max(this.#pulse * 0.92, Math.min(1, Math.max(0, bass - this.#usual) * 5));
+    // En secondes, pas en images : l'effet est le même à 60 et à 240 Hz.
+    const step = Math.min(0.1, (performance.now() - this.#heard) / 1000);
+    this.#heard = performance.now();
+    this.#usual += (bass - this.#usual) * (1 - Math.exp(-3.6 * step));
+    this.#pulse = Math.max(this.#pulse * Math.exp(-10 * step), Math.min(1, Math.max(0, bass - this.#usual) * 5));
     return this.#pulse;
   }
 

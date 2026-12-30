@@ -1,16 +1,16 @@
-/** Passage d'une page à l'autre : une onde de pixels, et la pochette cliquée qui glisse à sa nouvelle place. */
-import { calm } from "./fx.ts";
+/** Passage d'une page à l'autre : une onde de points soulève le contenu, et la pochette cliquée glisse à sa nouvelle place. */
+import { calm, ripple } from "./fx.ts";
 
 const NAME = "pochette";
-let pointer = { x: innerWidth / 2, y: innerHeight / 2 };
+let pointer: [number, number] = [innerWidth / 2, innerHeight / 2];
 let current: ViewTransition | undefined;
 let interrupted = false;
 
-// Pendant l'onde, la page ne reçoit pas la souris. Un clic y met fin, puis atteint ce qu'il visait.
+// Pendant que la pochette glisse, la page ne reçoit pas la souris. Un clic y met fin, puis atteint ce qu'il visait.
 addEventListener(
   "pointerdown",
-  ({ clientX: x, clientY: y }) => {
-    pointer = { x, y };
+  ({ clientX, clientY }) => {
+    pointer = [clientX, clientY];
     interrupted = !!current;
     current?.skipTransition();
   },
@@ -31,25 +31,42 @@ const linkTo = (hash: string) =>
   [...document.querySelectorAll<HTMLAnchorElement>("a:has(.cover)")].map((a) => (a.hash === hash ? visible(a.querySelector(".cover")) : undefined)).find(Boolean);
 const hero = () => visible(document.querySelector("[data-hero] .cover"));
 
-export function changePage(from: string, to: string, update: () => Promise<void>) {
-  if (calm()) return void update();
-  const { style } = document.documentElement;
-  const page = document.querySelector("main")?.getBoundingClientRect();
-  const [x, y] = [pointer.x - (page?.left ?? 0), pointer.y - (page?.top ?? 0)];
-  style.setProperty("--x", `${x}px`);
-  style.setProperty("--y", `${y}px`);
-  style.setProperty("--reach", `${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 180}px`);
+/** Chaque élément de la nouvelle page monte à sa place quand l'onde l'atteint. */
+function rise() {
+  const main = document.querySelector("main") ?? document.querySelector(".full");
+  if (!main) return;
+  const delay = ripple(main, pointer);
+  if (main.className === "full") return;
+  const parts = [...main.querySelectorAll<HTMLElement>("h1, h2, .tile, .row, li, .disc, .choices, .prompt, .settings > *, section > p, section > .actions")];
+  // Lire toutes les places avant d'animer : sinon le navigateur recalcule la page à chaque élément.
+  const places = parts.map((part) => part.getBoundingClientRect());
+  parts.forEach((part, i) => {
+    const place = places[i];
+    if (place.bottom < 0 || place.top > innerHeight || part.closest("[data-hero]")) return;
+    part.animate(
+      [{ opacity: 0, transform: "perspective(900px) translate3d(0, 26px, 0) rotateX(-14deg)" }, { opacity: 1, transform: "none" }],
+      { duration: 380, delay: delay(place), easing: "cubic-bezier(0.2, 0.9, 0.25, 1)", fill: "backwards" },
+    );
+  });
+}
 
+export async function changePage(from: string, to: string, update: () => Promise<void>) {
+  if (calm()) return void update();
   // Aller : du lien vers la grande pochette. Retour : l'inverse.
   const link = linkTo(to);
   const old = link ?? (/^#\/(album|artiste|playlist|lecture)/.test(from) ? hero() : undefined);
-  if (old) old.style.viewTransitionName = NAME;
+  if (!old) {
+    await update();
+    return rise();
+  }
+  old.style.viewTransitionName = NAME;
   let fresh: HTMLElement | undefined;
   const transition = (current = document.startViewTransition(async () => {
     await update();
-    if (old) old.style.viewTransitionName = "";
-    fresh = old && (link ? hero() : linkTo(from));
+    old.style.viewTransitionName = "";
+    fresh = link ? hero() : linkTo(from);
     if (fresh) fresh.style.viewTransitionName = NAME;
+    rise();
   }));
   transition.ready.catch(() => {}); // une autre page demandée entre-temps : la transition saute, pas la page
   transition.finished.finally(() => {

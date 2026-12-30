@@ -4,7 +4,7 @@
   import { coverUrl } from "./pixels.ts";
 
   /** Grande pochette du titre en cours : elle se désagrège à chaque nouveau titre (`turn`), même sur un même album. */
-  let { src, name, turn }: { src: string | null | undefined; name: string; turn: number | undefined } = $props();
+  let { src, name, turn, onturn }: { src: string | null | undefined; name: string; turn: number | undefined; onturn?: (url: string) => void } = $props();
 
   const wanted = $derived(coverUrl(src, name));
   let shown = $state(untrack(() => wanted));
@@ -16,12 +16,16 @@
     if (turn === last || calm()) {
       last = turn;
       shown = wanted; // premier affichage, ou nouvelle pochette du même titre
+      untrack(() => onturn?.(wanted));
       return;
     }
     last = turn;
     const stop = swapCover(box, untrack(() => shown), wanted, {
       start: () => (hidden = true),
-      middle: () => (shown = wanted),
+      middle() {
+        shown = wanted;
+        onturn?.(wanted);
+      },
       end: () => (hidden = false),
     });
     return () => {

@@ -1,7 +1,8 @@
 <script lang="ts">
   import Cover from "./Cover.svelte";
-  import { shock } from "./fx.ts";
+  import { shock, summon } from "./fx.ts";
   import { albumKey, formatTime, library, type Track } from "./library.svelte.ts";
+  import { coverUrl } from "./pixels.ts";
   import { player } from "./player.svelte.ts";
   import Stage from "./Stage.svelte";
 
@@ -23,6 +24,9 @@
   function launch(event: MouseEvent, start: () => void) {
     shock(event.currentTarget as Element);
     start();
+    // Les titres à venir tournent autour de la grande pochette, puis s'y engouffrent.
+    const { entries, index } = player.queue;
+    summon(entries.slice(index + 1, index + 12).flatMap(({ id }) => library.byId.get(id) ?? []).map((t) => coverUrl(t.cover, t.album || t.title)));
   }
 </script>
 

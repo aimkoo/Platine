@@ -2,8 +2,8 @@
   import Download from "@lucide/svelte/icons/download";
   import Play from "@lucide/svelte/icons/play";
   import X from "@lucide/svelte/icons/x";
-  import { onMount } from "svelte";
-  import { shock } from "./fx.ts";
+  import { onMount, untrack } from "svelte";
+  import { absorb, shock } from "./fx.ts";
   import { formatTime, library } from "./library.svelte.ts";
   import { coverUrl } from "./pixels.ts";
   import { player } from "./player.svelte.ts";
@@ -22,6 +22,17 @@
   });
 
   onMount(() => void youtube.load());
+
+  /** Une vidéo qui entre dans la bibliothèque y file, en pixels. */
+  function arrive(thumb: HTMLElement, id: string) {
+    let known = untrack(() => owned.has(id));
+    $effect(() => {
+      const track = owned.get(id);
+      const shelf = document.querySelector('aside a[href="#/albums"]');
+      if (track && !known && shelf) absorb(thumb, coverUrl(track.cover, track.title), shelf);
+      known = !!track;
+    });
+  }
 
   const progress = ({ percent, detail }: Job) => (percent > 0 && percent < 100 ? `${Math.round(percent)} %` : detail);
 
@@ -94,7 +105,7 @@
         }}
         {const label = $derived(`${busy ? "Annuler" : track ? "Lire" : "Télécharger"} : ${video.title}`)}
         <li class="fresh" style:transition-delay="{i * 20}ms">
-          <button class="thumb" onclick={act} tabindex="-1" title={label} aria-hidden="true">
+          <button class="thumb" {@attach (node) => arrive(node, video.id)} onclick={act} tabindex="-1" title={label} aria-hidden="true">
             <img src="https://i.ytimg.com/vi/{video.id}/mqdefault.jpg" alt="" loading="lazy" draggable="false" />
             {#if busy}
               <span class="over"><b>{progress(job!)}</b></span>

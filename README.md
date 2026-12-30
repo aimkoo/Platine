@@ -24,7 +24,7 @@ Prérequis : Rust 1.94+, Node 24, Visual Studio avec les outils C++.
 - **Touches média** du clavier : lecture, pause, suivant et précédent, même fenêtre cachée.
 - **Recherche** : `Ctrl+F`, puis un titre, un artiste ou un album. Quatre commandes : `/hasard`, `/jamais`, `/souvent`, `/oubliés`.
 - **Mix sans fin** (page *Accueil*) : une file qui se remplit seule, en favorisant les favoris, les titres souvent écoutés et ceux oubliés depuis longtemps.
-- **Animations** : pochettes qui se défont en pixels, onde au changement de page, plein écran qui bat avec les basses. Elles s'arrêtent si les effets d'animation de Windows sont désactivés (*Paramètres > Accessibilité > Effets visuels*).
+- **Animations** : pochettes aspirées en spirale puis reformées par une explosion, onde de points au changement de page, cœur qui bat, vidéo téléchargée qui file dans la bibliothèque. En plein écran, une nappe de points, des étoiles et des anneaux suivent les basses. La carte graphique les dessine à part : l'app reste fluide pendant ce temps. Elles s'arrêtent si les effets d'animation de Windows sont désactivés (*Paramètres > Accessibilité > Effets visuels*).
 - **Réglages** : fondu enchaîné jusqu'à 12 s, volume égal d'un titre à l'autre (−14 LUFS), égaliseur à dix bandes, minuterie.
 
 Le volume et la forme d'onde de chaque titre sont mesurés une seule fois, en arrière-plan, après l'import.
@@ -79,7 +79,7 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 - `src/lib/deck.ts` : une platine. Il y en a deux, pour le fondu.
 - `src/lib/sound.ts` et `mix.ts` : calculs du son et choix des titres du mix. Fonctions pures.
 - `src/lib/pixels.ts` : pochettes en pixels des titres sans image.
-- `src/lib/fx.ts` et `motion.ts` : effets dessinés sur une toile, et trajectoires (fonctions pures).
+- `src/lib/fx.ts` : effets à lancer depuis la page. `fx.worker.ts` les dessine hors du fil de la page, avec les programmes de carte graphique de `shaders.ts`.
 - `src/lib/pages.ts` : passage d'une page à l'autre.
 - `src/lib/Stage.svelte` et `FullView.svelte` : grande pochette du titre en cours, et plein écran.
 - `src/lib/Shelf.svelte`, `Search.svelte` et `Settings.svelte` : étagère d'albums, recherche, réglages.
