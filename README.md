@@ -9,7 +9,7 @@ Lecteur de musique personnel : tes MP3, ta bibliothèque, sur ton PC. Tauri 2, R
 | Installer les dépendances | `npm install` |
 | Lancer en développement | `npm run tauri dev` |
 | Compiler l'exécutable | `npm run tauri build -- --no-bundle` |
-| Tests de la file d'attente | `npm test` |
+| Tests de la file, du son, du mix et des trajectoires | `npm test` |
 | Vérifier les types | `npm run check` |
 | Tests du cœur Rust | `cargo test --lib` (dans `src-tauri`) |
 
@@ -22,6 +22,12 @@ Prérequis : Rust 1.94+, Node 24, Visual Studio avec les outils C++.
 - **Tags** : les corrections vont dans la base et dans la copie du MP3. Le fichier d'origine n'est jamais modifié.
 - **Fermer la fenêtre** pendant la lecture la cache près de l'horloge, et la musique continue. Sans lecture, l'app se ferme. Pour quitter dans tous les cas : clic droit sur l'icône, *Quitter*.
 - **Touches média** du clavier : lecture, pause, suivant et précédent, même fenêtre cachée.
+- **Recherche** : `Ctrl+F`, puis un titre, un artiste ou un album. Quatre commandes : `/hasard`, `/jamais`, `/souvent`, `/oubliés`.
+- **Mix sans fin** (page *Accueil*) : une file qui se remplit seule, en favorisant les favoris, les titres souvent écoutés et ceux oubliés depuis longtemps.
+- **Animations** : pochettes qui se défont en pixels, onde au changement de page, plein écran qui bat avec les basses. Elles s'arrêtent si les effets d'animation de Windows sont désactivés (*Paramètres > Accessibilité > Effets visuels*).
+- **Réglages** : fondu enchaîné jusqu'à 12 s, volume égal d'un titre à l'autre (−14 LUFS), égaliseur à dix bandes, minuterie.
+
+Le volume et la forme d'onde de chaque titre sont mesurés une seule fois, en arrière-plan, après l'import.
 
 ## Importer depuis YouTube
 
@@ -43,7 +49,7 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 
 `git push` sur `main`, c'est tout. GitHub compile, signe et publie la version. Les apps installées la trouvent au démarrage, puis toutes les 6 heures, et la téléchargent. Elle s'installe au clic sur « Installer la … », ou à la fermeture de l'app.
 
-- Le numéro est `0.4.<compteur du workflow>`. Pour passer en 0.5, changer `version` dans `src-tauri/tauri.conf.json`.
+- Le numéro est `0.5.<compteur du workflow>`. Pour passer en 0.6, changer `version` dans `src-tauri/tauri.conf.json`.
 - Un push qui ne touche que des fichiers `.md` ne publie rien.
 - Un test qui échoue bloque la publication.
 
@@ -60,10 +66,18 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 
 - `src-tauri/src/library.rs` : base, import, recherche, suppression. Sans lien avec Tauri.
 - `src-tauri/src/youtube.rs` : outils, téléchargement et conversion YouTube. PC seulement.
+- `src-tauri/src/measure.rs` : volume perçu, crête et forme d'onde d'un MP3.
 - `src-tauri/src/lib.rs` : les commandes que l'interface peut appeler.
 - `src-tauri/src/schema.sql` et `schema-0.4.sql` : schéma de la base. Une fois publiés, ils ne changent plus : ajouter une étape à `MIGRATIONS`, dans `library.rs`.
 - `src/lib/queue.ts` : file d'attente, aléatoire, répétition. Fonctions pures.
-- `src/lib/player.svelte.ts` : lecture audio, touches média, historique.
+- `src/lib/player.svelte.ts` : lecture audio, fondu, égaliseur, minuterie, mix, touches média, historique.
+- `src/lib/deck.ts` : une platine. Il y en a deux, pour le fondu.
+- `src/lib/sound.ts` et `mix.ts` : calculs du son et choix des titres du mix. Fonctions pures.
+- `src/lib/pixels.ts` : pochettes en pixels des titres sans image.
+- `src/lib/fx.ts` et `motion.ts` : effets dessinés sur une toile, et trajectoires (fonctions pures).
+- `src/lib/pages.ts` : passage d'une page à l'autre.
+- `src/lib/Stage.svelte` et `FullView.svelte` : grande pochette du titre en cours, et plein écran.
+- `src/lib/Shelf.svelte`, `Search.svelte` et `Settings.svelte` : étagère d'albums, recherche, réglages.
 - `src/lib/tray.svelte.ts` : icône près de l'horloge et fermeture de la fenêtre.
 - `src/lib/TrackMenu.svelte` et `TagEditor.svelte` : menu d'un titre et éditeur de tags.
 - `src/lib/youtube.svelte.ts` : file des imports YouTube.
@@ -71,3 +85,5 @@ Si Node est installé, yt-dlp l'utilise à la place de QuickJS : environ 6 s par
 - `scripts/release.mjs` et `.github/workflows/release.yml` : publication.
 
 Données : `%APPDATA%\io.platine.player` (`library.db`, `music/`, `covers/`).
+
+Le décodage MP3 pour la mesure du volume utilise [Symphonia](https://github.com/pdeljanov/Symphonia), sous licence MPL-2.0. Police : JetBrains Mono, sous licence OFL.

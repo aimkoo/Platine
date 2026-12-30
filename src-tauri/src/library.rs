@@ -19,6 +19,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::measure::measure;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Une entrée par version du schéma. Une entrée publiée ne change plus : on en ajoute une.
@@ -28,6 +30,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE tracks ADD COLUMN youtube_id TEXT",
     // v0.4 : favoris, historique et playlists.
     include_str!("schema-0.4.sql"),
+    // v0.5 : volume et forme d'onde. `wave` NULL : titre pas encore mesuré.
+    "ALTER TABLE tracks ADD COLUMN loudness REAL;
+     ALTER TABLE tracks ADD COLUMN peak REAL;
+     ALTER TABLE tracks ADD COLUMN wave TEXT",
 ];
 
 #[derive(Debug, Serialize)]
@@ -45,9 +51,26 @@ pub struct Track {
     pub liked_at: Option<i64>,
     pub play_count: i64,
     pub last_played_at: Option<i64>,
+    #[serde(flatten)]
+    pub sound: Sound,
     /// Chemins absolus, recalculés à chaque lecture : le dossier de l'app peut changer (iOS).
     pub path: PathBuf,
     pub cover: Option<PathBuf>,
+}
+
+/// Résultat de `measure`, absent tant que le titre n'a pas été mesuré.
+#[derive(Debug, Default, Serialize)]
+pub struct Sound {
+    loudness: Option<f64>,
+    peak: Option<f64>,
+    wave: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Measured {
+    id: i64,
+    #[serde(flatten)]
+    sound: Sound,
 }
 
 /// Ce que l'éditeur de tags peut changer. Sans `cover`, la pochette reste la même.
@@ -111,7 +134,7 @@ impl Library {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, artist, album, album_artist, disc_no, track_no, duration_ms, added_at, sha256, cover,
-                    liked_at, ifnull(play_count, 0), last_played_at
+                    liked_at, ifnull(play_count, 0), last_played_at, loudness, peak, wave
              FROM tracks LEFT JOIN
                   (SELECT track_id, count(*) AS play_count, max(played_at) AS last_played_at
                    FROM plays GROUP BY track_id) ON track_id = id
@@ -133,6 +156,7 @@ impl Library {
                 liked_at: r.get(11)?,
                 play_count: r.get(12)?,
                 last_played_at: r.get(13)?,
+                sound: Sound { loudness: r.get(14)?, peak: r.get(15)?, wave: r.get(16)? },
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -324,6 +348,27 @@ impl Library {
     pub fn record_play(&self, id: i64) -> Result<()> {
         self.conn().execute("INSERT INTO plays (track_id) VALUES (?1)", [id])?;
         Ok(())
+    }
+
+    /// Mesure un titre qui ne l'a pas encore été, `first` avant les autres. `None` : il n'en reste aucun.
+    pub fn measure_next(&self, first: Option<i64>) -> Result<Option<Measured>> {
+        let next: Option<(i64, String)> = self
+            .conn()
+            .query_row(
+                "SELECT id, sha256 FROM tracks WHERE wave IS NULL ORDER BY id = ?1 DESC, id DESC LIMIT 1",
+                [first],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, sha256)) = next else { return Ok(None) };
+        // Un fichier illisible est noté comme mesuré, sinon il reviendrait sans fin.
+        let found = measure(&self.music(&sha256)).unwrap_or_default();
+        let sound = Sound { loudness: found.loudness, peak: Some(found.peak), wave: Some(found.wave) };
+        self.conn().execute(
+            "UPDATE tracks SET loudness = ?2, peak = ?3, wave = ?4 WHERE id = ?1",
+            (id, sound.loudness, sound.peak, &sound.wave),
+        )?;
+        Ok(Some(Measured { id, sound }))
     }
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -534,6 +579,11 @@ mod tests {
         assert_eq!(fs::read(&a).unwrap(), silence(80), "l'original doit rester intact");
         assert_eq!(library.import(&a, None).unwrap(), Import::Duplicate);
 
+        // Chaque titre est mesuré une fois, celui demandé en premier. Un silence n'a pas de volume.
+        let measured: Vec<_> = std::iter::from_fn(|| library.measure_next(Some(id)).unwrap()).collect();
+        assert_eq!((measured.len(), measured[0].id), (3, id));
+        assert!(library.tracks().unwrap().iter().all(|t| t.sound.loudness.is_none() && t.sound.wave.is_some()));
+
         library.set_liked(id, true).unwrap();
         library.record_play(id).unwrap();
         library.record_play(id).unwrap();
@@ -568,7 +618,8 @@ mod tests {
             .conn()
             .execute_batch(
                 "DROP TABLE plays; DROP TABLE playlist_tracks; DROP TABLE playlists;
-                 ALTER TABLE tracks DROP COLUMN liked_at; ALTER TABLE tracks DROP COLUMN youtube_id;
+                 ALTER TABLE tracks DROP COLUMN loudness; ALTER TABLE tracks DROP COLUMN peak;
+                 ALTER TABLE tracks DROP COLUMN wave; ALTER TABLE tracks DROP COLUMN liked_at; ALTER TABLE tracks DROP COLUMN youtube_id;
                  PRAGMA user_version = 1",
             )
             .unwrap();

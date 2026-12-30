@@ -10,15 +10,23 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ebur128 = "0.1.11"
 lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
+
+# Sans optimisation, mesurer un titre prend dix fois plus longtemps en développement.
+[profile.dev.package]
+ebur128 = { opt-level = 3 }
+symphonia-bundle-mp3 = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
 
 [profile.release]
 lto = true

@@ -2,6 +2,7 @@ import { defaultWindowIcon } from "@tauri-apps/api/app";
 import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
 import { TrayIcon } from "@tauri-apps/api/tray";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { screen, sleep } from "./fx.ts";
 import { player } from "./player.svelte.ts";
 import { updater } from "./update.svelte.ts";
 
@@ -9,11 +10,14 @@ const app = getCurrentWindow();
 
 async function reopen() {
   await app.show();
+  sleep(false);
+  screen(true);
   await app.unminimize();
   await app.setFocus();
 }
 
 async function quit() {
+  if (await app.isVisible()) await screen(false);
   await updater.installBeforeExit();
   await app.destroy();
 }
@@ -61,8 +65,15 @@ export function startTray() {
   const unlisten = app.onCloseRequested(async (event) => {
     if (shown && player.playing) {
       event.preventDefault();
+      const restore = await screen(false);
       await app.hide();
-    } else await updater.installBeforeExit();
+      sleep(true);
+      return restore();
+    }
+    await screen(false);
+    await updater.installBeforeExit();
   });
-  return () => void unlisten.then((stop) => stop());
+  // Relancer Platine rouvre la fenêtre sans passer par `reopen`.
+  const unfocus = app.onFocusChanged(({ payload: focused }) => focused && sleep(false));
+  return () => [unlisten, unfocus].forEach((listener) => listener.then((stop) => stop()));
 }

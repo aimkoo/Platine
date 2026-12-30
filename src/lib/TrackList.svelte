@@ -6,6 +6,7 @@
   import Play from "@lucide/svelte/icons/play";
   import { tick } from "svelte";
   import Cover from "./Cover.svelte";
+  import { heart } from "./fx.ts";
   import { albumKey, artistKey, formatTime, library, type Playlist, type Track } from "./library.svelte.ts";
   import { player } from "./player.svelte.ts";
   import { openMenu } from "./TrackMenu.svelte";
@@ -21,7 +22,7 @@
   }
   let { tracks, numbered = false, note, playlist }: Props = $props();
 
-  const ROW = 56;
+  const ROW = 52;
   let list: HTMLElement;
   let drag = $state<{ from: number; to: number } | null>(null);
 
@@ -67,6 +68,9 @@
   }
 </script>
 
+<div class={["head", { numbered }]} aria-hidden="true">
+  <span>{numbered ? "N°" : "Titre"}</span><span>{numbered ? "Titre" : ""}</span>{#if !numbered}<span class="album">{note ? "Écoute" : "Album"}</span>{/if}<span></span><span class="time">Durée</span>
+</div>
 <ol bind:this={list}>
   {#each tracks as track, i (track.id)}
     {const active = $derived(player.current?.id === track.id)}
@@ -77,16 +81,18 @@
           {#if active && player.playing}<Pause size={16} fill="currentColor" />{:else}<Play size={16} fill="currentColor" />{/if}
         </span>
       </button>
-      <button class="title" tabindex="-1" onclick={() => activate(track, i)}>
-        <span class="clip name">{track.title}</span>
-      </button>
-      <a class="clip muted artist" href="#/artiste/{encodeURIComponent(artistKey(track))}">{track.artist || "Artiste inconnu"}</a>
+      <div class="title">
+        <button class="clip name" tabindex="-1" onclick={() => activate(track, i)}>{track.title}</button>
+        {#if !numbered || track.artist !== track.albumArtist}
+          <a class="clip artist" href="#/artiste/{encodeURIComponent(artistKey(track))}">{track.artist || "Artiste inconnu"}</a>
+        {/if}
+      </div>
       {#if numbered}
         <!-- page d'un album : son nom est déjà en titre -->
       {:else if note}
-        <span class="clip muted album">{note(track)}</span>
+        <span class="clip album">{note(track)}</span>
       {:else if track.album}
-        <a class="clip muted album" href="#/album/{encodeURIComponent(albumKey(track))}">{track.album}</a>
+        <a class="clip album" href="#/album/{encodeURIComponent(albumKey(track))}">{track.album}</a>
       {:else}<span class="album"></span>{/if}
       <span class="actions">
         {#if playlist}
@@ -96,52 +102,50 @@
             onpointermove={follow} onpointerup={release} onpointercancel={() => (drag = null)} onkeydown={(e) => moveByKey(e, i)}
           ><GripVertical size={18} /></button>
         {/if}
-        <button class={["icon", { on: track.likedAt }]} aria-pressed={!!track.likedAt} onclick={() => library.toggleLike(track)} title="Favori" aria-label="Favori : {track.title}"><Heart size={18} fill={track.likedAt ? "currentColor" : "none"} /></button>
         <button class="icon" onclick={(e) => openMenu(e, track, playlist)} title="Plus d'actions" aria-label="Actions : {track.title}" aria-haspopup="menu"><Ellipsis size={18} /></button>
       </span>
-      <time class="muted">{formatTime(track.durationMs / 1000)}</time>
+      <time>{formatTime(track.durationMs / 1000)}</time>
+      <button class={["icon", "heart", { on: track.likedAt }]} aria-pressed={!!track.likedAt} onclick={(e) => { if (!track.likedAt) heart(e.currentTarget); library.toggleLike(track); }} title="Favori" aria-label="Favori : {track.title}"><Heart size={18} fill={track.likedAt ? "currentColor" : "none"} /></button>
     </li>
   {/each}
 </ol>
 
 <style>
   ol { container-type: inline-size; }
+  li, .head { display: grid; grid-template-columns: 40px minmax(0, 1fr) minmax(0, 27%) 80px 64px 44px; align-items: center; column-gap: 14px; }
+  li.numbered, .head.numbered { grid-template-columns: 40px minmax(0, 1fr) 80px 64px 44px; }
+  .head { height: 32px; font-size: 12px; }
+  .head span { color: var(--dim); }
   li {
-    position: relative; display: grid; grid-template-columns: 40px minmax(0, 5fr) minmax(0, 3fr) minmax(0, 3fr) 108px 60px;
-    align-items: center; column-gap: 14px; height: 56px; padding: 0 12px 0 8px; border-radius: var(--radius);
+    position: relative; height: 52px; border-top: 1px solid var(--raised); background: var(--bg);
     /* Rendu limité aux lignes visibles : une grande bibliothèque reste fluide. */
-    content-visibility: auto; contain-intrinsic-size: auto 56px;
+    content-visibility: auto; contain-intrinsic-size: auto 52px;
   }
-  li.numbered { grid-template-columns: 40px minmax(0, 5fr) minmax(0, 4fr) 108px 60px; }
-  li:hover, li:focus-within { background: var(--surface); }
-  .play { position: relative; display: grid; place-items: center; width: 40px; height: 40px; }
-  .play :global(.cover) { border-radius: 5px; }
-  .number { color: var(--muted); font-variant-numeric: tabular-nums; }
-  .glyph { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 5px; background: rgb(15 13 19 / 0.7); opacity: 0; }
-  li:hover .glyph, .play:focus-visible .glyph, .active .glyph { opacity: 1; }
-  .number + .glyph { background: var(--bg); }
-  li:hover .number + .glyph { background: var(--surface); }
-  .title { min-width: 0; text-align: left; display: flex; }
-  .name { font-weight: 550; }
-  .active .name, .active .glyph { color: var(--accent-soft); }
-  a:hover { color: var(--text); text-decoration: underline; }
-  .actions { display: flex; justify-content: flex-end; }
-  .actions .icon:not(.on) { opacity: 0; }
-  li:hover .actions .icon, li:focus-within .actions .icon { opacity: 1; }
+  .play { position: relative; width: 40px; height: 40px; }
+  .number { display: grid; align-items: center; height: 100%; color: var(--dim); }
+  .glyph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); background: rgb(20 20 19 / 0.72); opacity: 0; }
+  .number + .glyph { justify-items: start; background: var(--bg); }
+  li:hover .glyph, .play:focus-visible .glyph { opacity: 1; }
+  .title { display: grid; gap: 2px; min-width: 0; }
+  .name { font-weight: 700; line-height: 18px; }
+  .artist { justify-self: start; max-width: 100%; font-size: 12px; line-height: 16px; color: var(--muted); }
+  .active .name { color: var(--accent-soft); }
+  .album, time { color: var(--soft); }
+  a:hover { color: var(--accent-soft); }
+  .actions { display: flex; justify-content: flex-end; opacity: 0; }
+  li:hover .actions, li:focus-within .actions { opacity: 1; }
+  time, .time { text-align: right; font-variant-numeric: tabular-nums; }
+  .heart { width: 44px; color: #87867f; }
+  .heart.on { color: var(--text); }
+  .heart:hover:enabled { color: var(--accent-soft); }
   .grip { cursor: grab; touch-action: none; }
   .held { z-index: 1; background: var(--raised); }
   .held .grip { cursor: grabbing; }
-  time { text-align: right; font-variant-numeric: tabular-nums; }
 
-  /* Liste étroite : artiste sous le titre, actions par-dessus la durée au survol. */
-  @container (max-width: 640px) {
-    li, li.numbered { grid-template: "play title time" 1fr "play artist time" 1fr / 40px minmax(0, 1fr) 60px; }
-    .play { grid-area: play; }
-    .title { grid-area: title; align-self: end; }
-    .artist { grid-area: artist; align-self: start; font-size: 13px; }
+  /* Liste étroite : ni album ni place réservée aux actions, elles passent par-dessus la durée. */
+  @container (max-width: 620px) {
+    li, li.numbered { grid-template-columns: 40px minmax(0, 1fr) 64px 44px; }
     .album { display: none; }
-    time { grid-area: time; }
-    .actions { position: absolute; right: 4px; padding-left: 12px; background: var(--surface); opacity: 0; }
-    li:hover .actions, li:focus-within .actions { opacity: 1; }
+    .actions { position: absolute; right: 44px; padding-left: 12px; background: inherit; }
   }
 </style>

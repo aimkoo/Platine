@@ -54,20 +54,16 @@
 </ul>
 
 <style>
-  form { display: flex; gap: 10px; margin-top: 20px; }
-  input {
-    flex: 1; min-width: 0; max-width: 560px; height: 40px; padding: 0 16px; border: 0; border-radius: 20px;
-    font: inherit; color: var(--text); background: var(--surface); user-select: text;
-  }
-  input::placeholder { color: var(--muted); }
+  form { display: flex; gap: 10px; margin-top: 18px; }
+  input { flex: 1; }
   form .pill { flex: none; }
-  .setup { display: grid; justify-items: start; gap: 14px; margin-top: 20px; max-width: 60ch; font-size: 15px; }
-  .note { max-width: 70ch; margin: 14px 0 28px; font-size: 13px; }
-  progress { display: block; width: 100%; max-width: 420px; height: 4px; accent-color: var(--accent); }
-  li { display: flex; align-items: center; gap: 16px; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+  .setup { display: grid; justify-items: start; gap: 14px; margin-top: 18px; max-width: 70ch; }
+  .note { max-width: 80ch; margin: 14px 0 28px; font-size: 12px; }
+  progress { max-width: 420px; }
+  li { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--raised); }
   li div { flex: 1; min-width: 0; }
   li progress { margin-top: 8px; }
-  .name { font-weight: 600; }
-  .detail { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-  .failed { color: #ff9d9d; }
+  .name { font-weight: 700; }
+  .detail { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .failed { color: var(--accent-soft); }
 </style>

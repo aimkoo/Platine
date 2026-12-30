@@ -1,7 +1,16 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { SvelteMap } from "svelte/reactivity";
 import { notify } from "./toast.svelte.ts";
 
-export interface Track {
+/** Mesures d'un titre. Tout est `null` tant qu'il attend son tour. */
+export interface Sound {
+  loudness: number | null;
+  peak: number | null;
+  /** Hauteurs de la forme d'onde, en base 36. */
+  wave: string | null;
+}
+
+export interface Track extends Sound {
   id: number;
   title: string;
   artist: string;
@@ -33,6 +42,8 @@ export interface Group {
   name: string;
   subtitle: string;
   cover: string | null;
+  /** Ajout le plus récent. */
+  addedAt: number;
   tracks: Track[];
 }
 
@@ -43,15 +54,23 @@ interface ImportReport {
 }
 
 export const NEW_PLAYLIST = "Nouvelle playlist";
-const { compare } = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
+export const { compare } = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
 const now = () => Math.floor(Date.now() / 1000);
 export const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
+const latest = (tracks: Track[]) => tracks.reduce((max, t) => Math.max(max, t.addedAt), 0);
+
+/** « 7 titres, 27 min » */
+export function summary(tracks: Track[]): string {
+  const minutes = Math.round(tracks.reduce((sum, t) => sum + t.durationMs, 0) / 60_000);
+  const length = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
+  return `${plural(tracks.length, "titre")}, ${length}`;
+}
 
 function group(tracks: Track[], keyOf: (t: Track) => string, describe: (first: Track, all: Track[]) => [string, string]) {
   return [...Map.groupBy(tracks, keyOf)]
     .map(([key, list]): Group => {
       const [name, subtitle] = describe(list[0], list);
-      return { key, name, subtitle, cover: list.find((t) => t.cover)?.cover ?? null, tracks: list };
+      return { key, name, subtitle, cover: list.find((t) => t.cover)?.cover ?? null, addedAt: latest(list), tracks: list };
     })
     .sort((a, b) => compare(a.name, b.name));
 }
@@ -90,13 +109,21 @@ class Library {
       .map(({ id, name, trackIds }): Group => {
         const tracks = trackIds.flatMap((track) => this.byId.get(track) ?? []);
         const cover = tracks.find((t) => t.cover)?.cover ?? null;
-        return { key: String(id), name, subtitle: plural(tracks.length, "titre"), cover, tracks };
+        return { key: String(id), name, subtitle: plural(tracks.length, "titre"), cover, addedAt: latest(tracks), tracks };
       })
       .sort((a, b) => compare(a.name, b.name)),
   );
   #saving: Promise<unknown> = Promise.resolve();
 
+  // À part des titres : les remplacer à chaque mesure recalculerait albums et artistes.
+  #measured = new SvelteMap<number, Sound>();
+  #measuring = false;
+  /** Titre à mesurer avant les autres. */
+  wanted: number | null = null;
+  unmeasured = $derived(Math.max(0, this.tracks.filter((t) => t.wave === null).length - this.#measured.size));
+
   async load() {
+    this.#measured.clear();
     try {
       [this.tracks, this.playlists] = await Promise.all([
         invoke<Track[]>("list_tracks"),
@@ -106,6 +133,25 @@ class Library {
       notify(`Bibliothèque illisible : ${e}`);
     }
     this.loaded = true;
+    this.#measure();
+  }
+
+  soundOf(track: Track): Sound {
+    return this.#measured.get(track.id) ?? track;
+  }
+
+  /** Mesure en arrière-plan les titres qui ne l'ont pas été, un à la fois. */
+  async #measure() {
+    if (this.#measuring) return;
+    this.#measuring = true;
+    try {
+      let found: (Sound & { id: number }) | null;
+      while ((found = await invoke("measure_next", { first: this.wanted }))) this.#measured.set(found.id, found);
+    } catch (e) {
+      console.warn("Mesure du volume :", e);
+    } finally {
+      this.#measuring = false;
+    }
   }
 
   async search(query: string): Promise<Track[]> {

@@ -90,12 +90,12 @@
 
 <style>
   [popover] {
-    position: fixed; inset: auto; width: 260px; max-height: min(480px, calc(100vh - 16px)); overflow-y: auto; padding: 6px;
-    border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--text);
-    box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
+    position: fixed; inset: auto; width: 280px; max-height: min(480px, calc(100vh - 16px)); overflow-y: auto; padding: 6px;
+    border: 1px solid var(--edge); border-radius: 12px; background: var(--raised); color: var(--text);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   }
   button { display: flex; align-items: center; gap: 12px; width: 100%; height: 38px; padding: 0 10px; border-radius: 6px; text-align: left; }
   button > :global(svg) { flex: none; }
-  button:hover:enabled, button:focus-visible { background: #38373b; outline: none; }
-  p { margin-top: 6px; padding: 10px 10px 6px; border-top: 1px solid #38373b; font-size: 12px; }
+  button:hover:enabled, button:focus-visible { background: #3d3d3a; outline: none; }
+  p { margin-top: 6px; padding: 10px 10px 6px; border-top: 1px solid #3d3d3a; font-size: 12px; }
 </style>

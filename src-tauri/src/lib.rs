@@ -1,9 +1,10 @@
 mod library;
+mod measure;
 mod youtube;
 
 use std::path::PathBuf;
 
-use library::{Import, Library, Playlist, Tags, Track, find_mp3};
+use library::{Import, Library, Measured, Playlist, Tags, Track, find_mp3};
 use serde::Serialize;
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -58,6 +59,11 @@ fn set_liked(library: State<Library>, id: i64, liked: bool) -> CommandResult<()>
 #[tauri::command(async)]
 fn record_play(library: State<Library>, id: i64) -> CommandResult<()> {
     library.record_play(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn measure_next(library: State<Library>, first: Option<i64>) -> CommandResult<Option<Measured>> {
+    library.measure_next(first).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -160,6 +166,7 @@ pub fn run() {
             edit_track,
             set_liked,
             record_play,
+            measure_next,
             list_playlists,
             save_playlist,
             delete_playlist,

@@ -66,18 +66,17 @@
 </dialog>
 
 <style>
-  dialog { margin: auto; width: min(560px, calc(100vw - 48px)); padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); }
-  dialog::backdrop { background: rgb(15 13 19 / 0.7); }
+  dialog { margin: auto; width: min(560px, calc(100vw - 48px)); padding: 24px; border: 1px solid var(--edge); border-radius: 20px; background: var(--bg); color: var(--text); }
+  dialog::backdrop { background: rgb(20 20 19 / 0.7); }
   .fields { display: grid; grid-template-columns: 124px 1fr 1fr; gap: 14px 16px; margin: 18px 0; }
   .art { grid-row: span 2; position: relative; align-self: start; }
-  .art span { position: absolute; inset: auto 0 0; padding: 5px; font-size: 12px; font-weight: 600; background: rgb(15 13 19 / 0.75); border-radius: 0 0 var(--radius) var(--radius); }
+  .art span { position: absolute; inset: auto 0 0; padding: 5px; font-size: 12px; text-align: center; background: rgb(20 20 19 / 0.8); }
   .wide { grid-column: span 2; }
   .full { grid-column: 1 / -1; }
-  label { display: grid; gap: 5px; font-size: 13px; font-weight: 550; color: var(--muted); }
+  label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
   label:nth-last-child(2) { grid-column: 1 / 2; }
-  input { width: 100%; height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 14px; color: var(--text); background: var(--bg); }
-  input::placeholder { color: var(--muted); }
-  p { font-size: 13px; color: var(--muted); }
-  p.error { color: #ff9d9d; }
+  input { width: 100%; font-size: 14px; color: var(--text); }
+  p { font-size: 12px; color: var(--muted); }
+  p.error { color: var(--accent-soft); }
   .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 </style>
