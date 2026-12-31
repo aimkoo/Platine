@@ -3,7 +3,6 @@
   import Download from "@lucide/svelte/icons/download";
   import Play from "@lucide/svelte/icons/play";
   import X from "@lucide/svelte/icons/x";
-  import { untrack } from "svelte";
   import { shock } from "./fx.ts";
   import { formatTime, library, plural } from "./library.svelte.ts";
   import { player } from "./player.svelte.ts";
@@ -11,17 +10,18 @@
 
   let { id }: { id: string } = $props();
 
-  $effect(() => {
-    const wanted = id;
-    untrack(() => youtube.openAlbum(wanted));
-  });
-
-  const album = $derived(youtube.album?.info.id === id ? youtube.album : null);
+  const album = $derived(youtube.albums?.list.find((album) => album.id === id));
   const tracks = $derived(album?.tracks ?? []);
   const owned = $derived(new Map(library.tracks.map((track) => [track.youtubeId, track])));
   const mine = $derived(tracks.flatMap((track) => owned.get(track.id) ?? []));
   const jobs = $derived(new Map(youtube.jobs.map((job) => [job.url, job])));
   const job = $derived(jobs.get(albumLink(id)));
+  /** Un album en partie gratuit se télécharge titre par titre : ceux en route, si plus rien d'autre ne manque. */
+  const singles = $derived.by(() => {
+    const missing = album?.whole ? [] : tracks.filter((track) => !owned.has(track.id));
+    const busy = missing.flatMap((track) => jobs.get(linkTo(track)) ?? []).filter(isBusy);
+    return busy.length === missing.length ? busy : [];
+  });
 
   function act(event: MouseEvent, track: Video) {
     const [own, single] = [owned.get(track.id), jobs.get(linkTo(track))];
@@ -29,25 +29,27 @@
     else if (single && isBusy(single)) youtube.cancel(single);
     else if (album) {
       shock(event.currentTarget as Element);
-      youtube.add(linkTo(track), track.title, { ...album.info, trackNo: track.playlist_index });
+      youtube.addTrack(album, track);
     }
   }
 </script>
 
 <a class="back muted" href="#/youtube/albums"><ChevronLeft size={18} />Albums</a>
 {#if album}
-  {const { info } = $derived(album)}
   <div class="record">
     <section>
-      <div data-hero><img class="cover" src={info.cover} alt="" draggable="false" /></div>
-      <h1>{info.title}</h1>
-      <p class="muted">{[info.artist, info.year].filter(Boolean).join(", ")}<br />{info.kind}{tracks.length ? `, ${plural(tracks.length, "titre")}` : ""}</p>
+      <div data-hero><img class="cover" src={album.cover} alt="" draggable="false" /></div>
+      <h1>{album.title}</h1>
+      <p class="muted">{[album.artist, album.year].filter(Boolean).join(", ")}<br />{album.kind}, {plural(album.total, "titre")}</p>
+      {#if tracks.length < album.total}<p class="muted">{plural(tracks.length, "titre")} gratuit{tracks.length > 1 ? "s" : ""}. Le reste demande un abonnement YouTube Music Premium.</p>{/if}
       <div class="actions">
         {#if job && isBusy(job)}
           <button class="pill" onclick={() => youtube.cancel(job)}><X size={18} />Annuler</button>
-        {:else if !tracks.length || mine.length < tracks.length}
-          <button class="pill primary" onclick={(e) => { shock(e.currentTarget); youtube.add(albumLink(id), info.title, info); }}>
-            <Download size={18} />{mine.length ? "Télécharger la suite" : "Télécharger l'album"}
+        {:else if singles.length}
+          <button class="pill" onclick={() => singles.forEach((job) => youtube.cancel(job))}><X size={18} />Annuler</button>
+        {:else if mine.length < tracks.length}
+          <button class="pill primary" onclick={(e) => { shock(e.currentTarget); youtube.addAlbum(album); }}>
+            <Download size={18} />{mine.length ? "Télécharger la suite" : album.whole ? "Télécharger l'album" : `Télécharger ${tracks.length > 1 ? `les ${tracks.length} titres` : "le titre"}`}
           </button>
         {/if}
         {#if mine.length}<button class={["pill", { primary: mine.length === tracks.length }]} onclick={() => player.play(mine, 0)}>Lire</button>{/if}
@@ -59,9 +61,7 @@
         {:else if mine.length}<small>{mine.length === tracks.length ? "Dans ta bibliothèque" : `${mine.length} sur ${tracks.length} dans ta bibliothèque`}</small>{/if}
       </div>
     </section>
-    <section aria-busy={!album.tracks}>
-      {#if !album.tracks}<p class="muted">Lecture de la liste des titres…</p>
-      {:else if !tracks.length}<p class="muted">YouTube n'a pas donné la liste des titres. L'album peut quand même être téléchargé.</p>{/if}
+    <section>
       <ol>
         {#each tracks as track (track.id)}
           {const own = $derived(owned.has(track.id))}

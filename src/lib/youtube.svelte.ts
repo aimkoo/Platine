@@ -36,6 +36,11 @@ export interface Album {
   kind: string;
   year: string;
   cover: string;
+  /** Titres gratuits, sur `total`. */
+  tracks: Video[];
+  total: number;
+  /** L'album entier est gratuit. Sinon, `tracks` ne contient que des clips officiels, à prendre un par un. */
+  whole: boolean;
 }
 
 export interface Job {
@@ -45,7 +50,7 @@ export interface Job {
   detail: string;
   percent: number;
   /** Album que rejoignent les titres téléchargés. `trackNo` : pour un titre seul. */
-  album?: Album & { trackNo?: number | null };
+  album?: Pick<Album, "title" | "artist" | "cover"> & { trackNo?: number | null };
   /** Titre en cours, à partir de 1, dans un album ou une playlist. */
   index?: number;
 }
@@ -75,13 +80,12 @@ class Youtube {
   /** Dernière recherche lancée, de titres ou d'albums : l'autre onglet la reprend. */
   asked = "";
   seeking = $state("");
-  /** `paid` : albums trouvés mais réservés à YouTube Music Premium, donc écartés. */
-  albums = $state.raw<{ query: string; list: Album[]; paid: number } | null>(null);
-  /** Album ouvert. `tracks` est `null` tant que la liste n'a pas répondu. */
-  album = $state.raw<{ info: Album; tracks: Video[] | null } | null>(null);
+  /** `paid` : albums sans aucun titre gratuit, écartés. `left` : pas encore vérifiés. */
+  albums = $state.raw<{ query: string; list: Album[]; paid: number; left: number } | null>(null);
   /** Suites possibles du texte tapé. */
   ideas = $state.raw<string[]>([]);
   #typed = "";
+  #checked = 12;
   /** Musiques proches de la vidéo `id`. */
   similar = $state.raw<(Shelf & { id: string }) | null>(null);
   /** Suggestions qui ne suivent ni la recherche ni le dernier titre. Cherchées une fois par lancement. */
@@ -191,27 +195,20 @@ class Youtube {
     }
   }
 
-  async searchAlbums(query: string) {
+  /** `more` : douze albums de plus pour la même recherche. Ceux déjà vérifiés ne sont pas redemandés à YouTube. */
+  async searchAlbums(query: string, more = false) {
+    this.#checked = more ? this.#checked + 12 : 12;
     this.query = this.asked = this.seeking = query;
     this.#typed = "";
     this.ideas = [];
     try {
-      const answer = await invoke<{ list: Album[]; paid: number }>("youtube_albums", { query });
+      const answer = await invoke<{ list: Album[]; paid: number; left: number }>("youtube_albums", { query, count: this.#checked });
       if (this.seeking === query) this.albums = { query, ...answer };
     } catch (e) {
       if (this.seeking === query) notify(`Recherche impossible : ${e}`);
     } finally {
       if (this.seeking === query) this.seeking = "";
     }
-  }
-
-  async openAlbum(id: string) {
-    if (this.album?.info.id === id && this.album.tracks?.length) return;
-    const info = this.albums?.list.find((album) => album.id === id) ?? (this.album?.info.id === id ? this.album.info : undefined);
-    if (!info) return;
-    this.album = { info, tracks: null };
-    const tracks = await invoke<Video[]>("youtube_album", { id }).catch(() => []);
-    if (this.album.info.id === id) this.album = { info, tracks };
   }
 
   async search(query: string) {
@@ -229,6 +226,17 @@ class Youtube {
     } finally {
       if (this.searching === query) this.searching = "";
     }
+  }
+
+  /** Télécharge un titre d'album, à sa place dans l'album. */
+  addTrack({ title, artist, cover }: Album, track: Video) {
+    this.add(linkTo(track), track.title, { title, artist, cover, trackNo: track.playlist_index });
+  }
+
+  addAlbum(album: Album) {
+    if (album.whole) return this.add(albumLink(album.id), album.title, album);
+    const owned = new Set(library.tracks.map((t) => t.youtubeId));
+    for (const track of album.tracks) if (!owned.has(track.id)) this.addTrack(album, track);
   }
 
   add(url: string, title = url, album?: Job["album"]) {

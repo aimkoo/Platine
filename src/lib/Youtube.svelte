@@ -37,9 +37,11 @@
   const jobs = $derived(new Map(youtube.jobs.map((job) => [job.url, job])));
   const owned = $derived(new Map(library.tracks.map((track) => [track.youtubeId, track])));
   // Une vidéo affichée montre elle-même sa progression.
+  /** « Voir plus » garde à l'écran les albums déjà trouvés. */
+  const hunting = $derived(!!youtube.seeking && youtube.seeking !== youtube.albums?.query);
   const others = $derived.by(() => {
     const links = new Set(
-      forAlbums ? (youtube.seeking ? [] : (youtube.albums?.list ?? []).map(({ id }) => albumLink(id)))
+      forAlbums ? (hunting ? [] : (youtube.albums?.list ?? []).map(({ id }) => albumLink(id)))
       : [...(youtube.searching ? [] : shown), ...shelves.flatMap(({ title, videos }) => visible(title, videos ?? [], columns * 2))].map(linkTo),
     );
     return youtube.jobs.filter((job) => !links.has(job.url));
@@ -222,48 +224,56 @@
   {#if some.length < list.length}<button class="pill more" onclick={() => (expanded = [...expanded, key])}>Voir {list.length - some.length} autres vidéos</button>{/if}
 {/snippet}
 
+{#snippet records(list: Album[])}
+  <ul class="grid albums">
+    {#each list as album, i (album.id)}
+      {const job = $derived(jobs.get(albumLink(album.id)))}
+      {const busy = $derived(!!job && isBusy(job))}
+      {const group = $derived(mine(album))}
+      {const label = $derived(`${busy ? "Annuler" : group ? "Lire" : "Télécharger"} : ${album.title}`)}
+      <li class="fresh" style:transition-delay="{i * 20}ms">
+        <a href="#/youtube/{album.id}" title={album.title}>
+          <img class="cover" src={album.cover} alt="" loading="lazy" draggable="false" {@attach (node) => stored(node, album)} />
+          <b class="title">{album.title}</b>
+        </a>
+        <div class="about">
+          <div>
+            <small class="muted clip">{[album.artist, album.year].filter(Boolean).join(", ")}</small>
+            {#if job && busy}<small class="mine clip">{progress(job)}</small>
+            {:else if job?.state === "failed"}<small class="failed">{job.detail}</small>
+            {:else if group}<small class="mine">Dans ta bibliothèque</small>
+            {:else if album.tracks.length < album.total}<small class="muted">{album.tracks.length} sur {plural(album.total, "titre")}</small>
+            {:else if album.kind === "EP"}<small class="muted">EP</small>{/if}
+          </div>
+          <button
+            class="icon" title={label} aria-label={label}
+            onclick={(e) => {
+              if (job && busy) youtube.cancel(job);
+              else if (group) player.play(group.tracks, 0);
+              else { shock(e.currentTarget); youtube.addAlbum(album); }
+            }}
+          >{#if busy}<X size={20} />{:else if group}<Play size={20} fill="currentColor" />{:else}<Download size={20} />{/if}</button>
+        </div>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 {#if forAlbums}
 <section aria-live="polite" aria-busy={!!youtube.seeking}>
-  {#if youtube.seeking}
+  {#if hunting}
     <h2>Recherche d'albums pour « {youtube.seeking} »…</h2>
     <div class="grid albums" aria-hidden="true">
       {#each { length: 10 }, i}<div class="waiting" style:animation-delay="{i * 90}ms"><img src={coverUrl(null, youtube.seeking + i)} alt="" /></div>{/each}
     </div>
   {:else if youtube.albums}
-    {const { query, list, paid } = $derived(youtube.albums)}
+    {const { query, list, paid, left } = $derived(youtube.albums)}
     <h2>{list.length ? `Albums pour « ${query} »` : `Aucun album gratuit pour « ${query} »`}</h2>
-    {#if paid}<p class="muted paid">Réservé à YouTube Music Premium, donc masqué : {plural(paid, "album")}.</p>{/if}
-    <ul class="grid albums">
-      {#each list as album, i (album.id)}
-        {const job = $derived(jobs.get(albumLink(album.id)))}
-        {const busy = $derived(!!job && isBusy(job))}
-        {const group = $derived(mine(album))}
-        {const label = $derived(`${busy ? "Annuler" : group ? "Lire" : "Télécharger"} : ${album.title}`)}
-        <li class="fresh" style:transition-delay="{i * 20}ms">
-          <a href="#/youtube/{album.id}" title={album.title}>
-            <img class="cover" src={album.cover} alt="" loading="lazy" draggable="false" {@attach (node) => stored(node, album)} />
-            <b class="title">{album.title}</b>
-          </a>
-          <div class="about">
-            <div>
-              <small class="muted clip">{[album.artist, album.year].filter(Boolean).join(", ")}</small>
-              {#if job && busy}<small class="mine clip">{progress(job)}</small>
-              {:else if job?.state === "failed"}<small class="failed">{job.detail}</small>
-              {:else if group}<small class="mine">Dans ta bibliothèque</small>
-              {:else if album.kind !== "Album"}<small class="muted">{album.kind}</small>{/if}
-            </div>
-            <button
-              class="icon" title={label} aria-label={label}
-              onclick={(e) => {
-                if (job && busy) youtube.cancel(job);
-                else if (group) player.play(group.tracks, 0);
-                else { shock(e.currentTarget); youtube.add(albumLink(album.id), album.title, album); }
-              }}
-            >{#if busy}<X size={20} />{:else if group}<Play size={20} fill="currentColor" />{:else}<Download size={20} />{/if}</button>
-          </div>
-        </li>
-      {/each}
-    </ul>
+    {#if paid}<p class="muted paid">Sans titre gratuit, donc masqué : {plural(paid, "album")}.</p>{/if}
+    {@render records(list.filter(({ kind }) => kind !== "Single"))}
+    {const singles = $derived(list.filter(({ kind }) => kind === "Single"))}
+    {#if singles.length}<h2 class="singles">Singles</h2>{@render records(singles)}{/if}
+    {#if left}<button class="pill more" disabled={!!youtube.seeking} onclick={() => youtube.searchAlbums(query, true)}>{youtube.seeking ? "Recherche…" : "Voir plus d'albums"}</button>{/if}
   {/if}
 </section>
 {:else}
@@ -288,6 +298,7 @@
 
 <style>
   .paid { margin: -6px 0 16px; }
+  .singles { margin-top: 36px; }
   .kinds { gap: 0 24px; margin-top: -10px; padding-bottom: 12px; font-size: 16px; font-weight: 700; }
   .grid.albums { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
   .albums .cover, .albums .waiting img { aspect-ratio: 1; }

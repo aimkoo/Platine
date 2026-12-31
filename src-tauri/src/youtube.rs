@@ -2,7 +2,7 @@
 //! PC seulement : iOS interdit de lancer un programme externe.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -42,19 +42,31 @@ const SUGGEST: &str = "https://suggestqueries.google.com/complete/search?client=
 
 /// « Top quotidien des clips musicaux – France », tenu par YouTube.
 const CHARTS: &str = "https://www.youtube.com/playlist?list=PL4fGSI1pDJn4jkpIghTDva5AhM3tkkwc9";
-/// Recherche de YouTube Music, réduite aux albums par `ALBUMS_ONLY`. yt-dlp la lit aussi, mais sans titre ni pochette.
-const MUSIC: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
-/// Contenu d'un album, réduit à un champ court : seule compte sa présence. Un album réservé aux abonnés
-/// de YouTube Music Premium répond sans contenu.
-const CONTENTS: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&fields=contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.trackingParams";
-/// La recherche lit la page suivante tant qu'elle a moins d'albums gratuits que ça, sans dépasser `PAGES`.
-const ENOUGH_ALBUMS: usize = 15;
-const PAGES: usize = 5;
+/// YouTube Music. yt-dlp le lit aussi, mais sans titre ni pochette pour les albums.
+const SEARCH: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+const BROWSE: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+/// Ce qui sert dans une ligne de titre.
+macro_rules! song_fields {
+    () => {
+        "contents.musicResponsiveListItemRenderer(musicItemRendererDisplayPolicy,playlistItemData.videoId,\
+         flexColumns.musicResponsiveListItemFlexColumnRenderer.text.runs.text,\
+         fixedColumns.musicResponsiveListItemFixedColumnRenderer.text.runs.text)"
+    };
+}
+/// Page d'un album ou de sa playlist, réduite à ses titres : quelques Ko au lieu de 175.
+const SONGS: &str = concat!(
+    "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&fields=",
+    "contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents(",
+    "musicPlaylistShelfRenderer.",
+    song_fields!(),
+    ",musicShelfRenderer.",
+    song_fields!(),
+    ")"
+);
 const ALBUMS_ONLY: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA==";
+const ARTISTS_ONLY: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA==";
 /// Début de l'identifiant d'une playlist faite par YouTube pour un album officiel.
 const ALBUM_ID: &str = "OLAK5uy_";
-/// Les plus longs coffrets dépassent 200 titres.
-const ALBUM_SIZE: u32 = 300;
 
 /// Une grille de deux, trois, quatre ou six colonnes reste pleine.
 const SEARCH_SIZE: u32 = 24;
@@ -95,7 +107,7 @@ struct Line {
 }
 
 /// Vidéo trouvée par une recherche. Un direct n'a pas de durée : il est écarté à la lecture.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Video {
     id: String,
     title: String,
@@ -106,11 +118,13 @@ pub struct Video {
     playlist_index: Option<u32>,
 }
 
-/// Albums gratuits d'une recherche. `paid` compte ceux qui demandent un abonnement, écartés.
+/// Albums d'une recherche qui ont au moins un titre gratuit. `paid` compte les autres, écartés.
 #[derive(Default, Serialize)]
 pub struct Albums {
     list: Vec<Album>,
     paid: usize,
+    /// Albums trouvés mais pas encore ouverts.
+    left: usize,
 }
 
 /// Album officiel, trouvé par une recherche. `id` est celui de la playlist de ses titres.
@@ -124,6 +138,20 @@ pub struct Album {
     /// Vide si YouTube ne la donne pas.
     year: String,
     cover: String,
+    /// Sa page sur YouTube Music.
+    #[serde(skip)]
+    page: String,
+    #[serde(flatten)]
+    songs: Songs,
+}
+
+/// Titres d'un album qui s'écoutent sans abonnement, sur `total`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+struct Songs {
+    tracks: Vec<Video>,
+    total: usize,
+    /// L'album entier est gratuit. Sinon, `tracks` ne contient que des clips officiels.
+    whole: bool,
 }
 
 /// Album que rejoignent les titres d'un import.
@@ -150,11 +178,19 @@ pub struct Youtube {
     running: Mutex<Running>,
     /// Windows refuse de remplacer un programme qui tourne : partagé par les recherches, exclusif pour une mise à jour.
     yt_dlp: RwLock<()>,
+    /// Titres des albums déjà vus, par identifiant : une recherche répétée ne redemande rien à YouTube.
+    songs: Mutex<HashMap<String, Songs>>,
 }
 
 impl Youtube {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, job: Mutex::default(), running: Mutex::default(), yt_dlp: RwLock::default() }
+        Self {
+            dir,
+            job: Mutex::default(),
+            running: Mutex::default(),
+            yt_dlp: RwLock::default(),
+            songs: Mutex::default(),
+        }
     }
 
     fn tool(&self, name: &str) -> PathBuf {
@@ -273,31 +309,51 @@ impl Youtube {
         })
     }
 
-    pub fn albums(query: &str) -> Result<Albums> {
-        let mut albums = Albums::default();
-        let mut seen = HashSet::new();
-        let mut ask = serde_json::json!({ "query": query, "params": ALBUMS_ONLY });
-        for _ in 0..PAGES {
-            let answer = music(MUSIC, &[ask])?.remove(0);
-            let page: Vec<_> = albums_in(&answer).into_iter().filter(|album| seen.insert(album.id.clone())).collect();
-            for (album, free) in page.iter().zip(are_free(&page)?) {
-                if free { albums.list.push(album.clone()) } else { albums.paid += 1 }
+    /// Croise la recherche d'albums et la page de l'artiste, que la recherche noie sous les singles. Un album coûte
+    /// une ou deux demandes, et YouTube bloque un moment qui en fait trop : seuls les `count` premiers sont ouverts.
+    pub fn albums(&self, query: &str, count: usize) -> Result<Albums> {
+        let ask = |filter: &str| serde_json::json!({ "query": query, "params": filter });
+        let answers = music(SEARCH, &[ask(ALBUMS_ONLY), ask(ARTISTS_ONLY)])?;
+        let found = albums_in(&answers[0]);
+        let mut list = match artist_in(&answers[1]) {
+            // Un nom qui ressemble ne suffit pas : l'artiste doit signer plusieurs des albums trouvés.
+            Some((page, name)) if found.iter().filter(|a| lower(&a.artist).contains(&lower(&name))).count() >= 3 => {
+                discography(&page, &name)?
             }
-            let mut next = vec![];
-            find_all(&answer, "nextContinuationData", &mut next);
-            let Some(next) = next.first().filter(|_| albums.list.len() < ENOUGH_ALBUMS) else { break };
-            ask = serde_json::json!({ "continuation": next["continuation"] });
-        }
-        albums.list.sort_by_key(|album| album.kind == "Single");
-        Ok(albums)
+            _ => vec![],
+        };
+        list.extend(found);
+        let mut seen = HashSet::new();
+        list.retain(|album| seen.insert(album.id.clone()));
+
+        list.sort_by_key(|album| (!is_named(album, query), album.kind == "Single"));
+        let left = list.len().saturating_sub(count);
+        list.truncate(count);
+        self.open(&mut list)?;
+
+        let before = list.len();
+        list.retain(|album| !album.songs.tracks.is_empty());
+        Ok(Albums { paid: before - list.len(), list, left })
     }
 
-    /// Titres d'un album, dans l'ordre.
-    pub fn album(&self, id: &str) -> Result<Vec<Video>> {
-        if !is_album(id) {
-            return Err("identifiant d'album invalide".into());
+    /// Cherche les titres gratuits de chaque album.
+    fn open(&self, albums: &mut [Album]) -> Result<()> {
+        // Gardé jusqu'au bout : deux recherches à la fois poseraient deux fois les mêmes questions.
+        let mut known = self.songs.lock().expect("verrou des albums empoisonné");
+        let new: Vec<_> = albums.iter().filter(|album| !known.contains_key(&album.id)).collect();
+        let browse = |id: String| serde_json::json!({ "browseId": id });
+
+        let playlists = music(SONGS, &new.iter().map(|a| browse(format!("VL{}", a.id))).collect::<Vec<_>>())?;
+        // La playlist d'un album réservé aux abonnés est vide. Sa page montre encore ses clips officiels, gratuits.
+        let (free, paid): (Vec<_>, Vec<_>) =
+            new.into_iter().zip(playlists.iter().map(|p| songs_in(p, true))).partition(|(_, songs)| songs.total > 0);
+        let pages = music(SONGS, &paid.iter().map(|(a, _)| browse(a.page.clone())).collect::<Vec<_>>())?;
+        let clips = paid.iter().zip(&pages).map(|((album, _), page)| (album.id.clone(), songs_in(page, false)));
+        known.extend(free.into_iter().map(|(album, songs)| (album.id.clone(), songs)).chain(clips));
+        for album in albums {
+            album.songs = known[&album.id].clone();
         }
-        self.list(&format!("https://www.youtube.com/playlist?list={id}"), ALBUM_SIZE)
+        Ok(())
     }
 
     /// Un échec sur un titre n'arrête pas une playlist : il est signalé dans le rapport.
@@ -456,36 +512,110 @@ fn find_all<'a>(value: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
     }
 }
 
-/// Un album illisible est sauté. Les singles passent après les albums, sans autre changement d'ordre.
+fn all<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
+    let mut found = vec![];
+    find_all(value, key, &mut found);
+    found
+}
+
+/// Texte d'un bloc de YouTube, coupé en morceaux selon les liens qu'il contient.
+fn text(block: &Value) -> Option<String> {
+    Some(block["runs"].as_array()?.iter().filter_map(|run| run["text"].as_str()).collect())
+}
+
+/// Colonne d'une ligne de YouTube Music. `side` : « Flex » à gauche, « Fixed » à droite.
+fn column(item: &Value, side: &str, i: usize) -> Option<String> {
+    let columns = &item[format!("{}Columns", side.to_lowercase())];
+    text(&columns[i][format!("musicResponsiveListItem{side}ColumnRenderer")]["text"])
+}
+
+fn lower(text: &str) -> String {
+    text.to_lowercase()
+}
+
+/// « Été 2001 ! » donne « été 2001 » entre deux espaces : on y cherche des mots entiers.
+fn words(text: &str) -> String {
+    let text = lower(text);
+    let words: Vec<_> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    format!(" {} ", words.join(" "))
+}
+
+/// La recherche nomme l'album et son artiste : il passe avant tout, même si c'est un single. Le titre seul ne
+/// suffit pas : beaucoup d'inconnus donnent à un single le nom d'un artiste célèbre.
+fn is_named(album: &Album, query: &str) -> bool {
+    let query = words(query);
+    query.contains(&words(&album.title)) && album.artist.split([',', '&']).any(|name| query.contains(&words(name)))
+}
+
+/// `details` : « Album • Artiste • 2001 », ou « Album • 2001 » sur la page de l'artiste. Un album illisible est sauté.
+fn album_in(item: &Value, title: String, details: &str, artist: Option<&str>) -> Option<Album> {
+    let mut details: Vec<&str> = details.split(" • ").filter(|part| !part.is_empty()).collect();
+    let year = details.pop_if(|last| last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()));
+    let id = all(item, "playlistId").into_iter().filter_map(Value::as_str).find(|id| is_album(id))?;
+    let pictures = all(item, "thumbnails").into_iter().next()?.as_array()?;
+    Some(Album {
+        id: id.into(),
+        title,
+        kind: details.first().map_or("Album", |kind| kind).into(),
+        artist: artist.map_or_else(|| details.get(1..).unwrap_or_default().join(", "), str::to_owned),
+        year: year.unwrap_or_default().into(),
+        cover: pictures.last()?["url"].as_str()?.into(),
+        page: item["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().unwrap_or_default().into(),
+        songs: Songs::default(),
+    })
+}
+
 fn albums_in(answer: &Value) -> Vec<Album> {
-    let all = |value, key| {
-        let mut found = vec![];
-        find_all(value, key, &mut found);
-        found
+    let items = all(answer, "musicResponsiveListItemRenderer").into_iter();
+    items.filter_map(|item| album_in(item, column(item, "Flex", 0)?, &column(item, "Flex", 1)?, None)).collect()
+}
+
+/// Page et nom du premier artiste trouvé.
+fn artist_in(answer: &Value) -> Option<(String, String)> {
+    let item = all(answer, "musicResponsiveListItemRenderer").into_iter().next()?;
+    Some((item["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?.into(), column(item, "Flex", 0)?))
+}
+
+/// Tous les albums d'un artiste, sans ses singles.
+fn discography(page: &str, artist: &str) -> Result<Vec<Album>> {
+    let answer = music(BROWSE, &[serde_json::json!({ "browseId": page })])?.remove(0);
+    let title = |shelf: &Value| shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"].clone();
+    let shelves = all(&answer, "musicCarouselShelfRenderer").into_iter();
+    let Some(shelf) = shelves.into_iter().find(|s| text(&title(s)).is_some_and(|t| t.starts_with("Albums"))) else {
+        return Ok(vec![]);
     };
-    all(answer, "musicResponsiveListItemRenderer")
-        .into_iter()
-        .filter_map(|item| {
-            // Première colonne : le titre. Deuxième : « Album • Artiste • 2001 ».
-            let column = |i: usize| -> Option<String> {
-                let runs = &item["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"];
-                Some(runs.as_array()?.iter().filter_map(|run| run["text"].as_str()).collect())
-            };
-            let details = column(1)?;
-            let mut details: Vec<&str> = details.split(" • ").collect();
-            let year = details.pop_if(|last| last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()));
-            let id = all(item, "playlistId").into_iter().filter_map(Value::as_str).find(|id| is_album(id))?;
-            let pictures = all(item, "thumbnails").into_iter().next()?.as_array()?;
-            Some(Album {
-                id: id.into(),
-                title: column(0)?,
-                kind: details.first()?.to_string(),
-                artist: details[1..].join(", "),
-                year: year.unwrap_or_default().into(),
-                cover: pictures.last()?["url"].as_str()?.into(),
-            })
+    // Au-delà de dix albums, le titre de la rangée mène à la liste complète.
+    let more = &title(shelf)["runs"][0]["navigationEndpoint"]["browseEndpoint"];
+    let full = if more.is_object() {
+        let ask = serde_json::json!({ "browseId": more["browseId"], "params": more["params"] });
+        music(BROWSE, &[ask])?.remove(0)
+    } else {
+        shelf.clone()
+    };
+    let items = all(&full, "musicTwoRowItemRenderer").into_iter();
+    Ok(items.filter_map(|i| album_in(i, text(&i["title"])?, &text(&i["subtitle"])?, Some(artist))).collect())
+}
+
+/// Titres gratuits. Ceux qui demandent un abonnement sont grisés par YouTube.
+fn songs_in(answer: &Value, whole: bool) -> Songs {
+    let items = all(answer, "musicResponsiveListItemRenderer");
+    let song = |(i, item): (usize, &&Value)| {
+        if item.get("musicItemRendererDisplayPolicy").is_some() {
+            return None;
+        }
+        // « 1:02:03 » ou « 4:36 ».
+        let time = column(item, "Fixed", 0)?;
+        let duration = time.split(':').try_fold(0, |sum, part| Some(sum * 60 + part.parse::<u32>().ok()?))?;
+        Some(Video {
+            id: item["playlistItemData"]["videoId"].as_str()?.into(),
+            title: column(item, "Flex", 0)?,
+            duration: duration.into(),
+            channel: None,
+            view_count: None,
+            playlist_index: Some(i as u32 + 1),
         })
-        .collect()
+    };
+    Songs { tracks: items.iter().enumerate().filter_map(song).collect(), total: items.len(), whole }
 }
 
 /// Pochette d'un album. L'adresse vient de la page : seul le serveur d'images de YouTube est accepté.
@@ -537,16 +667,25 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// `curl` et `tar` sont fournis avec Windows 10 et 11.
-/// Pose les questions à YouTube Music dans une seule connexion. Une réponse par question, dans l'ordre.
+/// Pose des questions à YouTube Music, sur cinq connexions au plus. Une réponse par question, dans l'ordre.
 fn music(url: &str, asks: &[Value]) -> Result<Vec<Value>> {
+    let answers = thread::scope(|scope| {
+        let ask = |asks| scope.spawn(move || music_in_a_row(url, asks).map_err(|e| e.to_string()));
+        let jobs: Vec<_> = asks.chunks(asks.len().div_ceil(5).max(1)).map(ask).collect();
+        jobs.into_iter().map(|job| job.join().expect("question à YouTube")).collect::<std::result::Result<Vec<_>, _>>()
+    })?;
+    Ok(answers.into_iter().flatten().collect())
+}
+
+/// Les mêmes questions l'une après l'autre, dans une seule connexion.
+fn music_in_a_row(url: &str, asks: &[Value]) -> Result<Vec<Value>> {
     let transfer = |ask: &Value| {
         let mut body = ask.clone();
         let client = serde_json::json!({ "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "fr" });
         body["context"] = serde_json::json!({ "client": client });
         // Une chaîne JSON protège les guillemets comme curl les attend.
         let (url, body) = (Value::from(url), Value::from(body.to_string()));
-        let limits = "fail\nproto = \"=https\"\nretry = 2\nmax-time = 15";
+        let limits = "fail\nproto = \"=https\"\nretry = 1\nmax-time = 15";
         format!("url = {url}\ndata = {body}\nheader = \"Content-Type: application/json\"\n{limits}\n")
     };
     let config = asks.iter().map(transfer).collect::<Vec<_>>().join("next\n");
@@ -560,23 +699,16 @@ fn music(url: &str, asks: &[Value]) -> Result<Vec<Value>> {
         serde_json::Deserializer::from_slice(&output.stdout).into_iter().collect::<std::result::Result<_, _>>()?;
     // Une question sans réponse décalerait toutes les suivantes.
     if answers.len() != asks.len() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.contains("error: 403") || error.contains("error: 429") {
+            return Err("YouTube reçoit trop de demandes d'ici et bloque la recherche d'albums un moment. Réessaie plus tard, la recherche de titres marche toujours".into());
+        }
+        return Err(error.trim().into());
     }
     Ok(answers)
 }
 
-/// Pour chaque album, s'il s'écoute sans abonnement.
-fn are_free(albums: &[Album]) -> Result<Vec<bool>> {
-    let asks: Vec<_> = albums.iter().map(|a| serde_json::json!({ "browseId": format!("VL{}", a.id) })).collect();
-    // Quatre par connexion : une page entière prend le temps de quatre réponses.
-    let answers = thread::scope(|scope| {
-        let jobs: Vec<_> =
-            asks.chunks(4).map(|asks| scope.spawn(|| music(CONTENTS, asks).map_err(|e| e.to_string()))).collect();
-        jobs.into_iter().map(|job| job.join().expect("tri des albums")).collect::<std::result::Result<Vec<_>, _>>()
-    })?;
-    Ok(answers.iter().flatten().map(|answer| answer.get("contents").is_some()).collect())
-}
-
+/// `curl` et `tar` sont fournis avec Windows 10 et 11.
 fn curl(url: &str) -> Command {
     let mut curl = command("curl");
     curl.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--retry", "2"]);
@@ -673,12 +805,30 @@ mod tests {
 
     #[test]
     #[ignore = "appelle YouTube"]
-    fn keeps_free_albums() {
-        let albums = Youtube::albums("jul rien à prouver").unwrap();
-        eprintln!("{} gratuits, {} masqués", albums.list.len(), albums.paid);
-        assert!(albums.paid > 0 && !albums.list.is_empty());
-        assert!(albums.list.iter().all(|a| a.title != "Rien à prouver" || a.artist != "JUL"));
-        assert_eq!(Youtube::albums("daft punk discovery").unwrap().list[0].title, "Discovery");
+    fn crosses_search_and_artist() {
+        let youtube = Youtube::new(PathBuf::new());
+        let mut last = None;
+        for query in ["jul", "daft punk discovery"] {
+            let Albums { list, paid, left } = youtube.albums(query, 12).unwrap();
+            let whole = list.iter().filter(|a| a.songs.whole && a.kind != "Single").count();
+            eprintln!("{query} : {} albums dont {whole} entiers, {paid} masqués, {left} de plus", list.len());
+            for a in &list {
+                eprintln!(
+                    "   {} ({}, {}) {}/{} {}",
+                    a.title,
+                    a.artist,
+                    a.year,
+                    a.songs.tracks.len(),
+                    a.songs.total,
+                    a.kind
+                );
+            }
+            assert!(whole >= 5 && list.iter().all(|a| !a.songs.tracks.is_empty() && !a.artist.is_empty()));
+            last = list.into_iter().next();
+        }
+        let discovery = last.unwrap();
+        assert_eq!((discovery.title.as_str(), discovery.songs.tracks.len()), ("Discovery", 14));
+        assert_eq!(discovery.songs.tracks[0].title, "One More Time");
     }
 
     #[test]
@@ -714,6 +864,29 @@ mod tests {
             ]
         );
         assert_eq!(albums[0].cover, "https://a/grande");
+        assert!(words("JuL : Rien à prouver !").contains(&words("Rien à prouver")));
+        assert!(!words("julien").contains(&words("Jul")));
+        let named = |query| albums.iter().map(|album| is_named(album, query)).collect::<Vec<_>>();
+        assert_eq!(named("zoé été"), [false, true, false]);
+        assert_eq!(named("été"), [false; 3]);
+
+        let song = |title: &str, time: &str, id: &str| {
+            let column = |side: &str, text: &str| {
+                let key = format!("musicResponsiveListItem{side}ColumnRenderer");
+                serde_json::json!([{ key: { "text": { "runs": [{ "text": text }] } } }])
+            };
+            serde_json::json!({ "musicResponsiveListItemRenderer": {
+                "flexColumns": column("Flex", title),
+                "fixedColumns": column("Fixed", time),
+                "playlistItemData": { "videoId": id },
+            } })
+        };
+        let mut paid = song("Payant", "3:00", "b");
+        paid["musicResponsiveListItemRenderer"]["musicItemRendererDisplayPolicy"] = "GREY_OUT".into();
+        let songs = songs_in(&serde_json::json!([song("Un", "4:36", "a"), paid, song("Trois", "1:00:01", "c")]), false);
+        let read: Vec<_> = songs.tracks.iter().map(|t| (t.id.as_str(), t.duration, t.playlist_index)).collect();
+        assert_eq!((read, songs.total), (vec![("a", 276.0, Some(1)), ("c", 3601.0, Some(3))], 3));
+        assert_eq!(songs_in(&serde_json::json!({}), true).total, 0);
         assert_eq!(albums_in(&serde_json::json!({})), []);
         for id in ["", "PL1", "OLAK5uy_a&x=1", "OLAK5uy_ é"] {
             assert!(!is_album(id), "{id}");

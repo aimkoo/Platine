@@ -147,13 +147,8 @@ fn youtube_charts(youtube: State<Youtube>) -> CommandResult<Vec<youtube::Video>>
 }
 
 #[tauri::command(async)]
-fn youtube_albums(query: String) -> CommandResult<youtube::Albums> {
-    Youtube::albums(&query).map_err(|e| e.to_string())
-}
-
-#[tauri::command(async)]
-fn youtube_album(youtube: State<Youtube>, id: String) -> CommandResult<Vec<youtube::Video>> {
-    youtube.album(&id).map_err(|e| e.to_string())
+fn youtube_albums(youtube: State<Youtube>, query: String, count: usize) -> CommandResult<youtube::Albums> {
+    youtube.albums(&query, count).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -225,7 +220,6 @@ pub fn run() {
             youtube_similar,
             youtube_charts,
             youtube_albums,
-            youtube_album,
             youtube_import,
             youtube_cancel
         ])
