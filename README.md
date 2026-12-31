@@ -42,7 +42,16 @@ L'onglet *Albums* cherche les albums officiels de YouTube Music : pochette, arti
 Deux sortes de suggestions :
 
 - **pendant la saisie**, les idées de la barre de recherche de YouTube. Flèches pour choisir, Entrée pour chercher. Elles apparaissent aussi sous la page *Recherche*. Le texte tapé part donc chez Google au fur et à mesure, une fois les outils YouTube installés ;
-- **sous les résultats**, « Dans le même style » : le mix que YouTube tire de la première vidéo, ou d'une des deux suivantes si elle n'en a pas. Un seul titre par artiste, et aucun de l'artiste cherché : ses titres sont déjà dans les résultats. Avant toute recherche, il part des derniers titres écoutés qui viennent de YouTube.
+- **sous les résultats**, quatre rangées, sans deux fois la même vidéo.
+
+Les quatre rangées :
+
+- « Dans le même style » : le mix que YouTube tire de la première vidéo, ou d'une des deux suivantes si elle n'en a pas. Un seul titre par artiste, et aucun de l'artiste cherché : ses titres sont déjà dans les résultats. Avant toute recherche, il part des derniers titres écoutés qui viennent de YouTube ;
+- « Parce que tu écoutes souvent… » : l'artiste le plus écouté de la bibliothèque, autre que celui du dernier titre ;
+- « D'après tes favoris » : trois favoris tirés au sort, ou trois titres de la bibliothèque s'il n'y en a pas ;
+- « En ce moment en France » : le classement quotidien des clips tenu par YouTube.
+
+Les trois dernières sont cherchées une fois par lancement, pas à chaque recherche.
 
 La recherche passe par yt-dlp, sans compte ni clé YouTube, et prend environ 3 secondes. La piste Opus de YouTube (environ 130 kbit/s) est gardée telle quelle, sans nouvelle compression, avec pochette, titre et artiste. Une vidéo déjà importée n'est pas retéléchargée.
 

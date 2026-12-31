@@ -18,25 +18,37 @@
   const megabytes = (bytes: number) => Math.round(bytes / 1e6);
   const short = new Intl.NumberFormat("fr", { notation: "compact" });
 
-  /** Le reste attend derrière un bouton : les musiques du même style viennent juste après. */
-  const FIRST = 12;
-  let expanded = $state.raw<object | null>(null);
+  // Des lignes pleines ; le reste attend derrière un bouton.
+  let width = $state(0);
+  const columns = $derived(Math.max(1, Math.floor((width + 16) / 226)));
+  const first = $derived(Math.ceil(12 / columns) * columns);
+  let expanded = $state.raw<unknown[]>([]);
+  const visible = (key: unknown, list: Video[], count: number) => (expanded.includes(key) ? list : list.slice(0, count));
   const videos = $derived(youtube.found?.videos ?? []);
-  const shown = $derived(expanded === youtube.found ? videos : videos.slice(0, FIRST));
+  const shown = $derived(visible(youtube.found, videos, first));
+  /** Suggestions, une rangée par origine. Une vidéo ne paraît qu'une fois. */
+  const shelves = $derived.by(() => {
+    const seen = new Set(youtube.searching ? [] : videos.map(({ id }) => id));
+    return [youtube.searching ? null : youtube.similar, ...youtube.shelves]
+      .filter((shelf) => shelf !== null)
+      .map(({ title, videos }) => ({ title, videos: videos?.filter(({ id }) => !seen.has(id) && seen.add(id)) }))
+      .filter(({ videos }) => !videos || videos.length);
+  });
   const jobs = $derived(new Map(youtube.jobs.map((job) => [job.url, job])));
   const owned = $derived(new Map(library.tracks.map((track) => [track.youtubeId, track])));
   // Une vidéo affichée montre elle-même sa progression.
   const others = $derived.by(() => {
-    const visible = new Set(
+    const links = new Set(
       forAlbums ? (youtube.seeking ? [] : (youtube.albums?.list ?? []).map(({ id }) => albumLink(id)))
-      : youtube.searching ? [] : [...shown, ...(youtube.similar?.videos ?? [])].map(linkTo),
+      : [...(youtube.searching ? [] : shown), ...shelves.flatMap(({ title, videos }) => visible(title, videos ?? [], columns * 2))].map(linkTo),
     );
-    return youtube.jobs.filter((job) => !visible.has(job.url));
+    return youtube.jobs.filter((job) => !links.has(job.url));
   });
 
   onMount(async () => {
     await youtube.load();
     youtube.welcome();
+    youtube.explore();
   });
 
   const find = (text: string) => (forAlbums ? youtube.searchAlbums(text) : youtube.search(text));
@@ -135,7 +147,7 @@
       <progress max={total} value={done} aria-label="Installation des outils"></progress>
       <p class="muted">{done >= total ? "Vérification…" : `${megabytes(done)} / ${megabytes(total)} Mo`}</p>
     {:else}
-      <button class="pill primary" onclick={async () => { await youtube.install(); youtube.welcome(); }}><Download size={18} />Installer les outils</button>
+      <button class="pill primary" onclick={async () => { await youtube.install(); youtube.welcome(); youtube.explore(); }}><Download size={18} />Installer les outils</button>
     {/if}
   </div>
 {/if}
@@ -204,6 +216,12 @@
   </ul>
 {/snippet}
 
+{#snippet row(key: unknown, list: Video[], count: number)}
+  {const some = $derived(visible(key, list, count))}
+  {@render cards(some)}
+  {#if some.length < list.length}<button class="pill more" onclick={() => (expanded = [...expanded, key])}>Voir {list.length - some.length} autres vidéos</button>{/if}
+{/snippet}
+
 {#if forAlbums}
 <section aria-live="polite" aria-busy={!!youtube.seeking}>
   {#if youtube.seeking}
@@ -249,26 +267,22 @@
   {/if}
 </section>
 {:else}
-<section aria-live="polite" aria-busy={!!youtube.searching}>
+<section aria-live="polite" aria-busy={!!youtube.searching} bind:clientWidth={width}>
   {#if youtube.searching}
     <h2>Recherche de « {youtube.searching} »…</h2>
-    {@render waiting(FIRST, youtube.searching)}
+    {@render waiting(first, youtube.searching)}
   {:else if youtube.found}
     <h2>{videos.length ? `Vidéos pour « ${youtube.found.query} »` : `Rien sur YouTube pour « ${youtube.found.query} »`}</h2>
-    {@render cards(shown)}
-    {#if shown.length < videos.length}<button class="pill more" onclick={() => (expanded = youtube.found)}>Voir {videos.length - shown.length} autres vidéos</button>{/if}
+    {@render row(youtube.found, videos, first)}
   {/if}
 </section>
 
-{#if youtube.similar && !youtube.searching}
-  {const { title, videos } = $derived(youtube.similar)}
-  {#if !videos || videos.length}
-    <section class="similar" aria-live="polite" aria-busy={!videos}>
-      <h2>{title}</h2>
-      {#if videos}{@render cards(videos)}{:else}{@render waiting(8, title)}{/if}
-    </section>
-  {/if}
-{/if}
+{#each shelves as { title, videos } (title)}
+  <section class="similar" aria-live="polite" aria-busy={!videos}>
+    <h2>{title}</h2>
+    {#if videos}{@render row(title, videos, columns * 2)}{:else}{@render waiting(columns * 2, title)}{/if}
+  </section>
+{/each}
 {/if}
 {/if}
 

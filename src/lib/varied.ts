@@ -1,3 +1,4 @@
+import type { Track } from "./library.svelte.ts";
 import type { Video } from "./youtube.svelte.ts";
 
 type Song = Pick<Video, "id" | "title" | "channel">;
@@ -15,18 +16,33 @@ export function artistsOf({ title, channel }: Song): string[] {
   return [...new Set([owner, lead])].filter(Boolean);
 }
 
+/** Titres de l'artiste le plus écouté, sauf `except`. Sans écoute, de celui qui a le plus de titres. */
+export function topArtist<T extends Pick<Track, "youtubeId" | "albumArtist" | "playCount">>(tracks: T[], except?: string): T[] {
+  const groups = Map.groupBy(tracks.filter((t) => t.youtubeId && t.albumArtist !== except), (t) => t.albumArtist);
+  const plays = (group: T[]) => group.reduce((sum, t) => sum + t.playCount, 0);
+  const [top] = [...groups.values()].sort((a, b) => plays(b) - plays(a) || b.length - a.length);
+  return top?.toSorted((a, b) => b.playCount - a.playCount) ?? [];
+}
+
+/** Un élément de chaque liste à tour de rôle. */
+export const interleave = <T>(lists: T[][]): T[] =>
+  Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, i) => lists.flatMap((list) => list.slice(i, i + 1))).flat();
+
 /**
- * Un seul titre par artiste, sans celui de `seed`, même en invité. Garde l'ordre de YouTube, et la mémoire d'un
+ * Un seul titre par artiste, sans celui de `seed`, même en invité, ni celui que nomme `query`. Garde l'ordre de YouTube, et la mémoire d'un
  * appel à l'autre : plusieurs listes peuvent se suivre.
  */
-export function onePerArtist(seed: Song | undefined, known: Set<string | null>) {
+export function onePerArtist(seed: Song | undefined, known: Set<string | null>, query = "") {
   const compact = (name: string) => name.replaceAll(" ", "");
   const banned = seed ? artistsOf(seed) : [];
   const seen = new Set(banned.map(compact));
   const ids = new Set(known);
+  const asked = ` ${words(query)} `;
   return <T extends Song>(songs: T[]): T[] =>
     songs.filter((song) => {
-      const artists = artistsOf(song).map(compact);
+      const names = artistsOf(song);
+      if (names.some((name) => name.length > 1 && asked.includes(` ${name} `))) return false;
+      const artists = names.map(compact);
       const title = ` ${words(song.title)} `;
       if (ids.has(song.id) || artists.some((name) => seen.has(name))) return false;
       // Une seule lettre (« M ») se trouverait dans « I'm » et tant d'autres.

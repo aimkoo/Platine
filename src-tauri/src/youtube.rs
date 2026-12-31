@@ -40,6 +40,8 @@ const TOTAL_BYTES: u64 = 145_200_000;
 /// Suite probable d'un texte, comme dans la barre de recherche de YouTube. Sans compte ni clé.
 const SUGGEST: &str = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=fr&oe=utf-8";
 
+/// « Top quotidien des clips musicaux – France », tenu par YouTube.
+const CHARTS: &str = "https://www.youtube.com/playlist?list=PL4fGSI1pDJn4jkpIghTDva5AhM3tkkwc9";
 /// Recherche de YouTube Music, réduite aux albums par `ALBUMS_ONLY`. yt-dlp la lit aussi, mais sans titre ni pochette.
 const MUSIC: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 /// Contenu d'un album, réduit à un champ court : seule compte sa présence. Un album réservé aux abonnés
@@ -252,6 +254,11 @@ impl Youtube {
             return Err("identifiant de vidéo invalide".into());
         }
         self.list(&format!("https://www.youtube.com/watch?v={id}&list=RDAMVM{id}"), limit.min(100))
+    }
+
+    /// Clips les plus vus du jour en France. Ne dépend de rien de ce que l'on écoute.
+    pub fn charts(&self) -> Result<Vec<Video>> {
+        self.list(CHARTS, 100)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Video>> {

@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { library, plural } from "./library.svelte.ts";
+import { library, plural, type Track } from "./library.svelte.ts";
 import { notify } from "./toast.svelte.ts";
-import { onePerArtist } from "./varied.ts";
+import { interleave, onePerArtist, topArtist } from "./varied.ts";
 
 type YoutubeEvent =
   | { type: "tools"; done: number; total: number }
@@ -55,6 +55,14 @@ export const albumLink = (id: string) => `https://www.youtube.com/playlist?list=
 export const linkTo = (video: Video) => `https://www.youtube.com/watch?v=${video.id}`;
 export const isLink = (text: string) => /^(https?:\/\/|([a-z]+\.)?youtu(\.be|be\.com)\/)/i.test(text.trim());
 
+const mix = (id: string, limit: number) => invoke<Video[]>("youtube_similar", { id, limit }).catch(() => []);
+
+/** Suggestions. `videos` est `null` tant qu'elles n'ont pas répondu. */
+export interface Shelf {
+  title: string;
+  videos: Video[] | null;
+}
+
 /** Musiques proches : on en cherche d'autres sous `ENOUGH`, on en montre `MOST`. */
 const ENOUGH = 24;
 const MOST = 48;
@@ -74,8 +82,10 @@ class Youtube {
   /** Suites possibles du texte tapé. */
   ideas = $state.raw<string[]>([]);
   #typed = "";
-  /** Musiques proches de la vidéo `id`. `videos` est `null` tant qu'elles n'ont pas répondu. */
-  similar = $state.raw<{ id: string; title: string; videos: Video[] | null } | null>(null);
+  /** Musiques proches de la vidéo `id`. */
+  similar = $state.raw<(Shelf & { id: string }) | null>(null);
+  /** Suggestions qui ne suivent ni la recherche ni le dernier titre. Cherchées une fois par lancement. */
+  shelves = $state.raw<Shelf[]>([]);
 
   /** Outils installés ? `undefined` tant que la réponse n'est pas arrivée. */
   ready = $state<boolean>();
@@ -121,13 +131,40 @@ class Youtube {
   welcome() {
     if (!this.ready || this.found || this.searching || this.similar) return;
     const recent = [...new Set([...library.history, ...library.tracks])].filter((t) => t.youtubeId);
-    this.#propose(recent.map((t) => ({ id: t.youtubeId!, title: `Parce que tu as ${t.lastPlayedAt ? "écouté" : "ajouté"} « ${t.title} »` })));
+    this.#propose(recent.map((t) => ({ seed: { id: t.youtubeId!, title: t.title, channel: t.albumArtist }, title: `Parce que tu as ${t.lastPlayedAt ? "écouté" : "ajouté"} « ${t.title} »` })));
+  }
+
+  /** Ce qu'on écoute le plus, ce qu'on aime, et ce qui marche en France. */
+  async explore() {
+    if (!this.ready || this.shelves.length) return;
+    const last = (library.history[0] ?? library.tracks[0])?.albumArtist;
+    const top = topArtist(library.tracks, last);
+    const name = top[0]?.albumArtist;
+    // D'autres artistes que ceux des deux rangées du dessus, tirés au sort : la rangée change à chaque lancement.
+    const other = (t: Track) => t.youtubeId && t.albumArtist !== last && t.albumArtist !== name;
+    const loved = library.favorites.filter(other);
+    const base = (loved.length ? loved : library.tracks.filter(other)).toSorted(() => Math.random() - 0.5);
+    // Trois départs par rangée : YouTube n'a pas de musiques proches pour toutes les vidéos.
+    const near = (tracks: Track[]) => () => Promise.all(tracks.slice(0, 3).map((t) => mix(t.youtubeId!, 50)));
+    const charts = invoke<Video[]>("youtube_charts").catch(() => []);
+    const shelves = [
+      { title: `Parce que tu ${top[0]?.playCount ? "écoutes souvent" : "as des titres de"} ${name}`, seeds: top, load: near(top) },
+      { title: loved.length ? "D'après tes favoris" : "D'après ta bibliothèque", seeds: base, load: near(base) },
+      { title: "En ce moment en France", seeds: [null], load: async () => [await charts] },
+    ].filter(({ seeds }) => seeds.length);
+    this.shelves = shelves.map(({ title }) => ({ title, videos: null }));
+    // L'une après l'autre : l'ordinateur reste disponible pour une recherche.
+    for (const [i, { load }] of shelves.entries()) {
+      const songs = interleave(await load());
+      const pick = onePerArtist(i === 0 && name ? { id: "", title: "", channel: name } : undefined, new Set(library.tracks.map((t) => t.youtubeId)));
+      this.shelves = this.shelves.with(i, { ...this.shelves[i], videos: pick(songs).slice(0, MOST) });
+    }
   }
 
   /** Un titre par artiste. YouTube n'a pas de musiques proches pour toutes les vidéos : trois essais, dans l'ordre. */
-  async #propose(seeds: { id: string; title: string }[]) {
-    const mix = (id: string, limit: number) => invoke<Video[]>("youtube_similar", { id, limit }).catch(() => []);
-    for (const { id, title } of seeds.slice(0, 3)) {
+  async #propose(seeds: { seed: Pick<Video, "id" | "title" | "channel">; title: string }[], query?: string) {
+    for (const { seed, title } of seeds.slice(0, 3)) {
+      const { id } = seed;
       this.similar = { id, title, videos: null };
       // Un mix répète beaucoup le même artiste : il en faut une longue liste. La courte arrive deux fois plus vite.
       const long = mix(id, 100);
@@ -136,7 +173,7 @@ class Youtube {
       if (this.similar?.id !== id) return;
       // Ni doublon, ni titre déjà là. Trié une seule fois : une vidéo téléchargée ensuite garde sa place.
       const known = new Set([id, ...library.tracks.map((t) => t.youtubeId), ...(this.found?.videos ?? []).map((v) => v.id)]);
-      const pick = onePerArtist(songs.find((song) => song.id === id), known);
+      const pick = onePerArtist(songs.find((song) => song.id === id) ?? seed, known, query);
       const videos = pick(songs);
       if (videos.length) this.similar = { id, title, videos: [...videos] };
 
@@ -186,7 +223,7 @@ class Youtube {
       const videos = await invoke<Video[]>("youtube_search", { query });
       if (this.searching !== query) return;
       this.found = { query, videos };
-      this.#propose(videos.map(({ id }) => ({ id, title: "Dans le même style" })));
+      this.#propose(videos.map((seed) => ({ seed, title: "Dans le même style" })), query);
     } catch (e) {
       if (this.searching === query) notify(`Recherche impossible : ${e}`);
     } finally {
